@@ -18,7 +18,7 @@ def embedding_client(**options):
 def _runtime_client():
     return embedding_client()
 
-def embed_texts(texts):
+def embed_texts(texts, *, timeout=None):
     """
     텍스트 리스트를 임베딩으로 변환.
     빈 텍스트가 있어도 결과 배열 길이는 항상 입력과 동일 (None으로 채움).
@@ -45,7 +45,10 @@ def embed_texts(texts):
             continue
 
         print(f"배치 {i//batch_size + 1}: {len(processed_batch)}개 텍스트 처리 중...")
-        response = _runtime_client().embeddings.create(input=processed_batch, model=EMBEDDING_MODEL)
+        client = _runtime_client()
+        if timeout is not None:
+            client = client.with_options(timeout=timeout, max_retries=0)
+        response = client.embeddings.create(input=processed_batch, model=EMBEDDING_MODEL)
         indices = [item.index for item in response.data]
         if sorted(indices) != list(range(len(processed_batch))):
             raise ValueError("Incomplete embedding response")

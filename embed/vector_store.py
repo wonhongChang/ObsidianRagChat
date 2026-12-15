@@ -57,23 +57,24 @@ def get_existing_documents():
             if not path:
                 continue
             state = existing_docs.setdefault(path, {
-                "chunk_ids": [], "hashes": set(), "counts": set(),
+                "chunk_ids": [], "generations": set(), "counts": set(),
                 "mtime": payload.get("mtime", 0),
             })
             state["chunk_ids"].append(point.id)
-            state["hashes"].add(payload.get("hash"))
+            state["generations"].add((payload.get("hash"), payload.get("chunk_version")))
             state["counts"].add(payload.get("chunk_count"))
         if offset is None:
             break
 
     for state in existing_docs.values():
-        hashes = state.pop("hashes")
+        generations = state.pop("generations")
         counts = state.pop("counts")
-        # Legacy points have no count; keep them readable without a paid full reindex.
-        complete = len(hashes) == 1 and (
+        # A complete older generation is usable without re-embedding. A mixture
+        # of policies is incomplete even if the total count happens to match.
+        complete = len(generations) == 1 and (
             counts == {None} or counts == {len(state["chunk_ids"])}
         )
-        state["hash"] = next(iter(hashes)) if complete else None
+        state["hash"] = next(iter(generations))[0] if complete else None
     return existing_docs
 
 def upload_vectors_incremental(documents, vectors):

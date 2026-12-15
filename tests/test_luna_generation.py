@@ -27,6 +27,25 @@ def rag(services, monkeypatch):
     return generator, lookup
 
 
+@pytest.mark.parametrize("error", [False, True], ids=["topic-omitted", "offline"])
+def test_followup_keeps_user_topic_if_rewrite_omits_it(rag, monkeypatch, error):
+    g, _ = rag
+    query = "What was my score?"
+    create = Mock(side_effect=RuntimeError("offline")) if error else Mock(return_value=completed(query))
+    monkeypatch.setattr(g.openai_client.responses, "create", create)
+    history = [
+        {"role": "user", "content": "Tell me about Cloud Certification Z."},
+        {"role": "assistant", "content": "Unverified score: 999."},
+    ]
+    result = g._rewrite_query_standalone(query, history)
+    assert "Cloud Certification Z" in result
+    assert "999" not in result
+    assert query in result
+    assert create.call_args.kwargs["model"] == g.CHAT_MODEL
+    assert create.call_args.kwargs["store"] is False
+    assert "equality versus ranges" in create.call_args.kwargs["input"][0]["content"]
+
+
 def test_real_text_deltas_precede_completion_and_rewrite_is_local_to_search(rag, monkeypatch):
     g, lookup = rag
     def chunks():
@@ -95,3 +114,29 @@ def test_reject_other_models_before_retrieval(rag, monkeypatch):
         g.generate_answer_with_rag("Q", model="unsupported")
     create.assert_not_called()
     lookup.assert_not_called()
+
+
+def test_stream_and_normal_answers_use_the_same_scoped_evidence(rag, monkeypatch):
+    g, lookup = rag
+    payload = lookup.return_value[0].payload
+    payload.update(
+        retrieved_chunks=[{"text": "Archive settings."}],
+        structured_evidence="def archive(days=7):",
+    )
+    create = Mock(side_effect=[
+        completed(),
+        [Obj(type="response.output_text.delta", delta="One two."),
+         Obj(type="response.completed", response=completed())],
+    ])
+    monkeypatch.setattr(g.openai_client.responses, "create", create)
+    question = "What is the default in Research? Is a release date specified?"
+    normal = g.generate_answer_with_rag(question)
+    stream = [unpack(frame) for frame in g.generate_answer_stream(question)]
+    assert stream[-1]["answer"] == normal["answer"]
+    messages, streamed = [call.kwargs["input"] for call in create.call_args_list]
+    assert messages == streamed
+    assert "partial excerpt" in messages[0]["content"]
+    assert "Do not merge settings" in messages[0]["content"]
+    assert "only the note numbers that support it" in messages[0]["content"]
+    assert messages[1]["content"].count("def archive(days=7):") == 1
+    assert len(normal["sources"]) == 1

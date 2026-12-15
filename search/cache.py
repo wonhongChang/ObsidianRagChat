@@ -7,7 +7,7 @@ import hashlib
 import logging
 
 logger = logging.getLogger(__name__)
-CACHE_VERSION = "v3"
+CACHE_VERSION = "v11"
 
 load_dotenv()
 

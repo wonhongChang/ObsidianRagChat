@@ -46,7 +46,7 @@ def is_independent_question(query: str, history: List) -> bool:
             return True
 
         # 포함 관계: 한쪽이 다른쪽의 부분 문자열이면 같은 주제의 단축/확장형
-        # 예) "와인 추천" ⊆ "와인 추천해줘",  "Azure AI-102" ⊆ "#AI Azure AI-102"
+        # 예) "도서 추천" ⊆ "도서 추천해줘", "EX-204" ⊆ "#Study EX-204"
         if (query_normalized in prev_normalized or prev_normalized in query_normalized):
             print(f"🔄 Rephrase 감지 (포함 관계) → 독립 질문")
             return True

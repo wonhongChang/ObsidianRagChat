@@ -1,5 +1,6 @@
 from elasticsearch import Elasticsearch, NotFoundError
 from dataclasses import dataclass
+import math
 import os
 import re
 from dotenv import load_dotenv
@@ -8,6 +9,9 @@ load_dotenv()
 
 ES_HOST = os.getenv("ELASTICSEARCH_HOST", "http://localhost:9200")
 INDEX_NAME = "obsidian_notes"
+METADATA_PAGE_SIZE = 1000
+MAX_PATH_WILDCARDS = 64
+BODY_LEAD_RATIO = 1.30
 
 # Elasticsearch 클라이언트 생성
 es = Elasticsearch([ES_HOST])
@@ -20,9 +24,96 @@ class LexicalHit:
     payload: dict
 
 
+def _tag_variants(tags):
+    return sorted({variant for tag in tags for variant in (tag, tag.lower()) if variant})
+
+
+def _metadata_pages(query, fields):
+    """The path keyword is also our document ID, so it uniquely orders pages."""
+    cursor = None
+    seen = 0
+    while True:
+        response = es.search(
+            index=INDEX_NAME, query=query, _source=fields, size=METADATA_PAGE_SIZE,
+            sort=[{"path": "asc"}], allow_partial_search_results=False,
+            **({"search_after": cursor} if cursor else {}),
+        )
+        if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+            raise RuntimeError("Incomplete Elasticsearch metadata search")
+        hits = response["hits"]["hits"]
+        total = response["hits"].get("total", {})
+        seen += len(hits)
+        exact = total.get("relation") == "eq"
+        if exact and len(hits) < METADATA_PAGE_SIZE and seen < total["value"]:
+            raise RuntimeError("Incomplete Elasticsearch metadata page")
+        if not hits:
+            return
+        if cursor and hits[0]["sort"] <= cursor:
+            raise RuntimeError("Elasticsearch metadata cursor did not advance")
+        yield [hit["_source"] for hit in hits]
+        if len(hits) < METADATA_PAGE_SIZE or (exact and seen >= total["value"]):
+            return
+        cursor = hits[-1]["sort"]
+
+
+def tagged_paths(tags):
+    query = {"terms": {"tags": _tag_variants(tags)}}
+    for page in _metadata_pages(query, ["path"]):
+        for doc in page:
+            yield doc["path"]
+
+
+def filename_candidates(terms):
+    """Prefilter on the complete path; final title and folder scoring is local."""
+    if not terms:
+        return
+    # A longer CJK term containing a selected bigram adds no candidates.
+    anchors = []
+    for term in sorted(terms, key=lambda t: (len(t), t)):
+        if not any(anchor in term for anchor in anchors):
+            anchors.append(term)
+        if len(anchors) > MAX_PATH_WILDCARDS:
+            break
+    # Avoid an unbounded number of wildcard clauses on very long questions.
+    query = {"match_all": {}}
+    if len(anchors) <= MAX_PATH_WILDCARDS:
+        query = {"bool": {"minimum_should_match": 1, "should": [
+            {"wildcard": {"path": {"value": f"*{term}*", "case_insensitive": True}}}
+            for term in anchors
+        ]}}
+    for page in _metadata_pages(query, ["path", "filename"]):
+        yield from page
+
+
+def body_leader(query: str) -> tuple[str, str] | None:
+    """Nominate one clear body match; titles already vote in document fusion."""
+    # ES can simplify a single-term match and bypass minimum_should_match.
+    if len(set(re.findall(r"\w+", query.casefold()))) < 2:
+        return None
+    response = es.search(
+        index=INDEX_NAME, query={"match": {"text": {"query": query, "minimum_should_match": 2}}},
+        size=2, _source=["path", "hash"], sort=[{"_score": "desc"}, {"path": "asc"}],
+        allow_partial_search_results=False,
+    )
+    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+        raise RuntimeError("Incomplete Elasticsearch body search")
+    hits = response["hits"]["hits"]
+    if not hits:
+        return None
+    scores = [float(hit.get("_score") or 0) for hit in hits]
+    if not all(math.isfinite(score) and score > 0 for score in scores):
+        return None
+    if len(scores) > 1 and scores[0] < scores[1] * BODY_LEAD_RATIO:
+        return None
+    source = hits[0]["_source"]
+    if not source.get("path") or not source.get("hash"):
+        return None
+    return source["path"], source["hash"]
+
+
 def search_lexical_notes(query: str, limit: int, filter_tags=None):
     """Rank existing ES documents and retain the original matching passages."""
-    tags = sorted({t for tag in filter_tags or [] for t in (tag, tag.lower()) if t})
+    tags = _tag_variants(filter_tags or [])
     terms = query
     if tags:
         terms = re.sub(r"#\w+|\w+\s*태그", " ", terms).strip()

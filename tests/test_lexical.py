@@ -12,18 +12,18 @@ def test_lexical_query_preserves_late_evidence_and_filename_boost(services, monk
     monkeypatch.setattr(generator, "embed_texts", Mock(side_effect=AssertionError("embedding called")))
     fragments = ["Renew at the counter.", "The exam lasts 80 minutes."]
     hit = {"_id": "file", "_score": 6.5, "_source": {
-        "path": "guide.md", "hash": "example", "filename": "AI-102.md", "tags": ["Study"],
+        "path": "guide.md", "hash": "example", "filename": "EX-204.md", "tags": ["Study"],
         "text": "introduction " * 500 + " ".join(fragments),
     }, "highlight": {"text": [*fragments, fragments[0]]}}
     search = Mock(return_value={"hits": {"hits": [hit, hit]}})
     monkeypatch.setattr(document_index.es, "search", search)
-    results = generator.search_relevant_notes("#Study AI-102 renewal", limit=2, filter_tags=["Study"])
+    results = generator.search_relevant_notes("#Study EX-204 renewal", limit=2, filter_tags=["Study"])
     assert len(results) == 1
     assert results[0].id == "guide.md" and results[0].payload["chunk_text"] == fragments[0]
     assert note_context(results[0].payload) == "\n\n".join(fragments)
     request = search.call_args.kwargs["query"]["bool"]
     assert request["filter"] == [{"terms": {"tags": ["Study", "study"]}}]
-    assert request["must"][0]["multi_match"] == {"query": "AI-102 renewal", "fields": ["filename^3", "text"]}
+    assert request["must"][0]["multi_match"] == {"query": "EX-204 renewal", "fields": ["filename^3", "text"]}
 
 
 @pytest.mark.parametrize("query", ["#Study", "Study 태그"])

@@ -1,6 +1,6 @@
 # Obsidian RAG Chat
 
-Obsidian 노트를 RAG 검색 시스템으로 동기화하고, GPT와 대화하듯 질의할 수 있는 웹 인터페이스입니다.
+Obsidian에 적어 둔 내용을 한국어·영어·일본어로 물어보고, 출처 번호로 노트 이름과 발췌문을 확인할 수 있습니다. 내 컴퓨터에서 Markdown 노트를 검색하고 답변을 실시간으로 보여 줍니다. 키워드 검색 모드에서도 답변 생성에는 OpenAI를 사용합니다.
 
 [English](README.md) | [한국어](README_KO.md) | [日本語](README_日本語.md)
 
@@ -8,71 +8,18 @@ Obsidian 노트를 RAG 검색 시스템으로 동기화하고, GPT와 대화하�
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?logo=docker&logoColor=white)](https://www.docker.com/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
 
----
-
-## 아키텍처
-
-![Obsidian RAG Chat 아키텍처](assets/architecture/obsidian_rag_architecture_enterprise.png)
-
-```text
-사용자 브라우저 :3000
-    |
-    v
-[nginx] React + Vite + TypeScript (frontend)
-    |  SSE 프록시 -> /api/*
-    v
-[app.py] FastAPI (내부 :8000)
-    |- 규칙 기반 독립 질문 / Follow-up 판별
-    |- Redis 캐시 조회 -> 히트 시 즉시 반환 (TTL 30분)
-    |
-    v
-[rag/generator.py]
-    |- 후속 질문 -> 독립적으로 검색할 수 있는 질문으로 재작성
-    |- 태그 추출 -> Elasticsearch 경로 필터
-    |- 기본: Elasticsearch 키워드 검색 / 선택: Qdrant + 파일명 순위 결합(RRF)
-    |- 내용이 같은 문서는 결과 한 자리로 병합, 다른 버전은 유지
-    |- response_language 기반 한국어/영어/일본어 답변 제어
-    |- 문서별 근거 청크 최대 4개 + 토큰 예산 내 주변 문맥
-    |- gpt-6-luna -> Responses API의 텍스트 조각을 받는 즉시 SSE 전송
-    |
-    v
-[sync_documents.py] 10분 주기 동기화
-    |- MD5 해시 기반 변경 감지
-    |- 헤더 기반 청킹 (512 토큰, 50 overlap)
-    |- 선택: 파일명과 청크를 함께 임베딩해 Qdrant에 저장
-    |- Elasticsearch 파일 단위 bulk index
-```
-
-임베딩 키가 없으면 검색과 동기화는 Elasticsearch만 사용합니다. Qdrant 연결이나 임베딩 호출이 필요하지 않습니다. 하이브리드 모드에서는 벡터 순위와 파일명·경로 매칭 순위를 RRF로 결합하며 태그 필터를 지원합니다. 질문에 명시한 폴더명도 범위 신호로 사용하지만 그 폴더로 검색을 제한하지는 않습니다. 본문 BM25와 벡터 순위의 결합은 아닙니다. 파일명 일치로 벡터 유사도를 덮어쓰지 않고, 문서별 토큰 예산 안에서 여러 근거 청크를 보존합니다. 후속 질문에는 재작성 결과와 직전 사용자 질문의 주제를 함께 사용합니다. 새 벡터 업로드 후 이전 벡터를 삭제하고 Qdrant와 Elasticsearch 상태를 독립적으로 확인해 부분 실패를 다음 동기화에서 재시도합니다.
-
----
-
-## 기술 스택
-
-| 역할 | 기술 |
-|------|------|
-| Frontend | React 19 + Vite 8.3.8 + TypeScript + Tailwind CSS v4 |
-| Web Framework | FastAPI (Python 3.11+) |
-| Vector DB | Qdrant (하이브리드 모드에서만 사용) |
-| Full-text Search | Elasticsearch 8.19.26 |
-| Cache | Redis 7.2.17 (TTL 30분) |
-| LLM | `gpt-6-luna` (서버에서 고정, OpenAI Responses API) |
-| Embedding | text-embedding-3-small (1536 dim, 파일명 prefix 포함) |
-| Container | Docker + Docker Compose |
-
----
-
 ## 데모
 
 공개용 합성 노트로 만든 하이브리드 검색·후속 질문·캐시 히트 예시입니다. 답변과 표시된 시간·사용량은 화면 흐름을 설명하기 위한 값이며, 실제 모델 응답이나 성능 측정 결과가 아닙니다.
 
+![Korean answer demo](assets/screenshots/demo-ko-answer.png)
+
+<details>
+<summary>시작 화면, 태그 검색, 후속 질문, 캐시 적중 화면 보기</summary>
+
 ### 시작 화면
 
 ![Korean demo start](assets/screenshots/demo-ko.png)
-
-### 답변 화면
-
-![Korean answer demo](assets/screenshots/demo-ko-answer.png)
 
 ### 태그 검색 답변
 
@@ -86,20 +33,80 @@ Obsidian 노트를 RAG 검색 시스템으로 동기화하고, GPT와 대화하�
 
 ![Korean cache demo](assets/screenshots/demo-ko-cache.png)
 
-`http://127.0.0.1:3000?lang=ko`에서 한국어 시작 화면을 엽니다. 주소 뒤에 `&demo=answer`, `&demo=tag`, `&demo=followup`, `&demo=cache`를 붙이면 해당 예시 대화를 볼 수 있습니다.
+`http://127.0.0.1:3000?lang=ko`에서 한국어 시작 화면을 엽니다. 주소 뒤에 `&demo=answer`, `&demo=tag`, `&demo=followup`, `&demo=cache`를 붙이면 해당 예시 대화를 볼 수 있습니다. 이 주소는 예시 대화만 채워 줍니다. 새 메시지를 보내면 실제 서버가 처리하고 예시 대화도 함께 전송될 수 있습니다.
 
----
+</details>
+
+## 무엇이 개선됐나요?
+
+긴 노트의 뒷부분을 찾아 놓고도 답변 모델에는 앞부분만 보내는 문제가 있었습니다. 정답 구절을 미리 준 공개 합성 30문항에서 **근거 문장이 모델 입력에 남은 경우**는 기존 **10/30**에서 검색한 구절을 먼저 넣은 뒤 **30/30**으로 늘었습니다. 검색 성공률이나 답변 정답률을 잰 수치는 아닙니다.
+
+별도로 태그 안에서 두 환경의 설정값을 비교하는 방식을 바꾸고, 같은 합성 질문에 대한 실제 모델 답변을 대조했습니다. **답변이 정확하고 인용한 원문이 주장까지 뒷받침해야** 통과로 셌습니다.
+
+| 질문 묶음 | 변경 전 | 변경 후 |
+|---|---:|---:|
+| 일반 질문 | 35/36 | 35/36 |
+| 5·6위 후보를 미리 지정한 비교 | 6/9 | 9/9 |
+| 서로 비슷한 설정 문서 비교(6개 사례 × 3개 언어) | 5/18 | 18/18 |
+
+검색만 바꾸자 두 값이 모두 전달돼도 모델이 한쪽 값은 없다고 답할 때가 있었습니다. 원문을 유지하면서 값과 출처 번호를 짝지어 보여 주자 해당 비교 사례를 모두 통과했습니다. 개선 과정에서 본 질문을 다시 사용한 결과라 새 노트에서의 정확도로 해석할 수는 없습니다. [채점 기준·탈락한 방식·토큰 비용](tests/EVALUATION.md#paired-answer-review)
+
+## 아키텍처
+
+![Obsidian RAG Chat 아키텍처](assets/architecture/obsidian_rag_architecture_enterprise.png)
+
+동기화 워커는 시작할 때 변경된 노트를 찾고, 한 번 끝날 때마다 10분을 기다립니다. 웹 서버는 먼저 Redis에서 답변을 찾습니다. 저장된 답이 없으면 색인을 검색해 원문 발췌에 번호를 붙이고, 답변을 생성하는 대로 화면에 보냅니다. 검색 개수는 구절 수가 아니라 노트 수입니다.
+
+| 검색 방식 | 어떤 노트를 비교하나요? |
+|---|---|
+| 키워드 검색(기본) | Elasticsearch가 파일명과 본문을 검색합니다. 파일명에는 3배 가중치를 주며, 태그를 지정하면 검색 범위를 좁힙니다. 임베딩 키나 Qdrant는 필요하지 않습니다. |
+| 하이브리드, 태그 없음 | Qdrant는 의미가 가까운 구절을 찾고, Elasticsearch는 여러 페이지에서 파일명과 폴더명 후보를 가져옵니다. 두 **노트 순위**를 역순위 결합(Reciprocal Rank Fusion, RRF)으로 합칩니다. 본문 검색 점수와 벡터 점수를 더하지 않습니다. 폴더명은 순위에 영향을 주지만 다른 폴더를 제외하지는 않습니다. |
+| 하이브리드, 태그 있음 | Elasticsearch에서 지정한 태그 중 하나라도 일치하는 경로를 모두 찾습니다. 그 안에서만 벡터로 순위를 정하며 파일명 가중치는 쓰지 않습니다. 일치하는 경로가 없으면 질문을 임베딩하지 않습니다. 필터 조회에 실패해도 전체 보관함으로 검색 범위를 넓히지 않습니다. |
+
+<details>
+<summary>노트 분할, 검색 순위, 비교 근거를 고르는 방법</summary>
+
+**본문 일치로 5위가 바뀌는 경우.** 태그 없이 하이브리드 검색으로 5개 이상을 요청하면 Elasticsearch에서 본문을 한 번 더 조회할 수 있습니다. 본문 검색 결과가 하나뿐이거나 1위 점수가 2위보다 30% 이상 높을 때, 그 노트가 기존 벡터 후보이면서 종합 6위 이하면 5위로 올립니다. 두 색인의 경로와 내용 해시가 같아야 하며 1~4위는 그대로 둡니다. 검색어가 한 종류뿐이거나 조회에 실패하면 본문 점수로 순위를 바꾸지 않습니다.
+
+**두 대상을 비교할 때.** 태그 없이 5개 이상을 요청한 하이브리드 검색에서는 마지막 한 자리만 다시 검토합니다. 마지막 노트가 앞선 두 노트의 단서를 반복하면, 다른 대상에 관해 새 단서를 제공하는 후보가 하나일 때만 교체합니다. 본문 검색에서 뚜렷한 1위가 나오면 이 단계를 건너뜁니다.
+
+`Atlas에서 구독 내역과 결제 내역을 각각 비교해 줘`처럼 폴더를 명시한 한국어 질문은 두 대상을 따로 검색할 수도 있습니다. 선택된 노트가 모두 그 폴더에 있을 때만 기존 후보 안에서 비교합니다. 부분 검색은 노트를 고르는 데만 쓰고, 답변 근거는 원래 질문으로 찾은 구절을 사용합니다.
+
+**태그 안에서 비교할 때.** 하이브리드 검색에서 5개 이상을 요청하고 `#Ops 운영과 스테이징의 timeout 기본값을 비교해 줘`처럼 물으면, 한쪽의 근거가 빠졌는지 확인합니다. 마지막 노트에 질문한 환경의 수치가 있으면 그 노트를 보호합니다. 빠진 쪽을 보완할 후보가 하나뿐이고 점수가 가깝거나, 표 한 행에서 환경·설정명(명시된 별칭 포함)·단위가 일치하면 마지막 노트를 바꿀 수 있습니다. 검색 개수와 임베딩 요청 횟수는 늘리지 않습니다.
+
+이전 대화에 의존하지 않는 기본값 비교에서는 두 값과 출처 번호를 원문 발췌 옆에 나란히 정리해 모델에 보낼 수 있습니다. 입력 토큰이 조금 늘지만 원문은 유지합니다. 대응 관계가 모호하면 대조 정보를 추가하지 않습니다.
+
+**노트를 나누는 방법.** 하이브리드 색인은 Markdown의 1~3단계 제목을 기준으로 절을 나눕니다. 같은 단계의 짧은 절은 묶을 수 있습니다. 긴 절은 최대 512토큰씩 약 50토큰을 겹쳐 나누며 한글과 일본어 문자가 중간에서 잘리지 않도록 경계를 조정합니다.
+
+**답변에 넣을 근거를 고르는 방법.** 검색 개수는 조각 수가 아니라 노트 수입니다. 하이브리드 검색에서는 조각이 여러 개라고 기록된 노트의 첫 조각이 태그와 구분선뿐이면 순위 계산에서 뺍니다. 파일명·폴더명 점수가 같으면 노트마다 서로 다른 본문 조각을 최대 두 곳까지 비교합니다. 내용이 같은 복사본은 결과 한 자리를 공유합니다.
+
+선택된 노트마다 서로 다른 주요 근거를 최대 5개까지 모읍니다. 전체 후보가 한도에 닿으면 같은 질문 벡터로 해당 노트 안의 근거를 보충할 수 있습니다. 이 보충 단계에서 임베딩 호출은 늘지 않지만 Qdrant 조회가 추가될 수 있습니다. 추가 조회가 실패하면 처음 찾은 근거를 유지합니다. 근거가 여러 개면 주변 설명을 줄이므로 멀리 떨어진 예외 조건은 빠질 수 있습니다.
+
+**부족한 근거 보충하기.** 하이브리드 검색에서는 노트 안에서 6~10위인 구절 중 질문의 핵심 단어 두 개 이상이 본문에 있고, 소제목도 두 단어 이상 일치하거나 기존 근거 바로 옆에 있는 구절을 하나까지 추가합니다(최대 128토큰).
+
+주요 근거 5개에 함수 기본값이나 표의 행, 매개변수 목록이 빠질 수 있어 처음 받은 검색 후보에서 이런 구조도 찾습니다. 여유가 있으면 질문 전체에서 해당 조각을 하나 더 넣습니다(최대 512토큰). 노트 순위를 바꾸거나 검색을 다시 요청하지 않습니다. 답변을 만들 때는 사실마다 출처를 표시하고, 발췌에서 확인할 수 없는 내용을 문서 전체에 없다고 단정하지 않도록 모델에 요청합니다.
+
+</details>
+
+## 기술 스택
+
+| 역할 | 기술 |
+|------|------|
+| Frontend | React 19 + Vite 8.3.8 + TypeScript + Tailwind CSS v4 |
+| Web Framework | FastAPI (Python 3.11+) |
+| Vector DB | Qdrant (하이브리드 모드에서만 사용) |
+| Full-text Search | Elasticsearch 8.19.26 |
+| Cache | Redis 7.2.17 (TTL 30분) |
+| LLM | `gpt-6-luna` (서버에서 고정, OpenAI Responses API) |
+| Embedding | text-embedding-3-small (1,536차원, 파일명 포함) |
+| Container | Docker + Docker Compose |
 
 ## 빠른 시작
-
-### 1. 저장소 클론
 
 ```bash
 git clone https://github.com/wonhongChang/ObsidianRagChat.git
 cd ObsidianRagChat
 ```
-
-### 2. 환경 변수 설정
 
 [환경 변수 예시](.env.example)를 바탕으로 로컬 `.env`를 만드세요. 인덱싱할 권한이 있는 보관함의 절대 경로를 지정합니다.
 
@@ -116,68 +123,77 @@ QDRANT_URL=
 QDRANT_API_KEY=
 ```
 
-### 3. 실행
+앱은 `OPENAI_API_KEY`를 답변 생성과 후속 질문 재작성에 사용합니다. 생성용 키를 임베딩에 자동으로 쓰지는 않습니다. 하이브리드 검색을 쓰려면 Qdrant 연결 정보와 `OPENAI_EMBEDDING_API_KEY`를 명시적으로 설정하세요.
 
-앱은 `OPENAI_API_KEY`를 답변 생성과 후속 질문 재작성에 사용합니다. `OPENAI_EMBEDDING_API_KEY`가 비어 있으면 키워드 검색만 사용하며 생성용 키를 임베딩에 자동으로 쓰지 않습니다. 하이브리드 검색을 쓰려면 Qdrant 연결을 설정하고, 임베딩 권한이 있는 전용 키를 지정하거나 위 예시처럼 같은 키를 명시적으로 참조하세요. 기존 `text-embedding-3-small` 1536차원 벡터는 다시 만들 필요가 없습니다. 누락되거나 바뀐 노트는 다음 동기화 때 반영됩니다.
+**전송 데이터와 비용**
+
+동기화하기 전에 외부로 전송해도 되는 노트인지 확인하세요. 캐시에 없는 답변을 만들 때 질문과 선택된 노트의 파일명·태그·발췌문이 OpenAI로 전송됩니다. 후속 질문은 검색문을 다시 쓸 때와 답변을 만들 때 모두 대화 기록을 보낼 수 있습니다. 키워드 검색 모드에서도 이 호출은 과금될 수 있습니다. 하이브리드 모드는 파일명·본문 조각·검색문을 임베딩 API로 보내고 벡터와 노트 내용을 지정한 Qdrant에 저장합니다.
+
+폴더를 지정한 비교 질문에서 기존 후보의 단어만으로 선택하지 못하면, 질문에서 뽑은 두 구절을 OpenAI에 한 번 더 보내 임베딩할 수 있습니다. 이때 추가 요금과 Qdrant 일괄 조회 한 번이 발생할 수 있습니다. 이 요청에 노트 본문을 덧붙이지 않습니다.
 
 ```bash
 docker compose up -d --build
 
-# 로그 확인
-docker compose logs -f web
-docker compose logs -f sync
+# 앱 상태와 검색 모드 확인
+curl http://127.0.0.1:3000/health
 ```
 
-### 4. 접속
-
-```text
-http://127.0.0.1:3000
-```
+[http://127.0.0.1:3000](http://127.0.0.1:3000)
 
 기본 Compose 설정에서 UI·API 프록시는 `127.0.0.1:3000`, Elasticsearch는 `127.0.0.1:9201`, Redis는 `127.0.0.1:6379`로만 공개됩니다. 컨테이너끼리는 `elasticsearch:9200`, `redis:6379`를 사용합니다. 기존 배포는 해당 서비스를 다시 생성해야 새 포트 설정이 적용됩니다. DB 업그레이드 전에는 데이터를 먼저 백업하세요. 로컬 연결 제한은 인증이 아닙니다. 인증과 보관함별 접근 제어 없이 터널·공개 프록시·LAN으로 노출하지 마세요.
 
-캐시에 없는 답변을 생성할 때 질문과 선택된 노트 발췌문이 OpenAI로 전송되며, 후속 질문 재작성에는 관련 대화 기록도 사용될 수 있습니다. 키워드 검색 모드에서도 이 호출은 과금될 수 있습니다. 하이브리드 모드는 노트 청크와 질의를 임베딩 API에도 보내고, 벡터와 노트 데이터를 지정한 Qdrant에 저장합니다. 동기화 전에 사용할 보관함을 확인하세요.
-
----
-
 ## 사용 예시
 
-### 일반 질문
+노트 맨 위에 `#DemoRAG #Ops`처럼 태그를 적습니다. 첫 빈 줄이나 Markdown 제목 앞까지만 읽으며, 여러 태그 중 **하나라도** 맞으면 검색 대상입니다. 캐시 동작을 적은 노트에 태그를 붙였다면 이렇게 물어볼 수 있습니다.
 
 ```text
-"Obsidian RAG Chat의 동기화 방식 알려줘"
+#DemoRAG 답변 캐시가 어떻게 동작하는지 알려줘
+그건 얼마나 유지돼? #DemoRAG
 ```
 
-노트를 검색한 뒤 관련 근거를 모아 답합니다. 기본 모드는 키워드 검색이며, 임베딩을 설정하면 벡터 검색도 사용합니다.
-
-### 태그 필터
-
-```text
-"#RagChat 태그 문서를 요약해줘"
-```
-
-두 모드 모두 Elasticsearch를 통해 해당 태그의 노트로 검색 범위를 좁힙니다.
-
-### Follow-up 질문
-
-```text
-질문1: "Redis 캐싱 전략 설명해줘"
-질문2: "그럼 TTL은 어떻게 정해?"
-```
-
-후속 질문은 최근 대화 히스토리를 참고해 standalone 검색 쿼리로 재작성한 뒤 검색합니다.
+태그로 시작하면 새 질문으로 처리합니다. 두 번째 질문처럼 태그를 끝에 붙이면 같은 범위에서 앞선 대화를 참고해 ‘그건’이 무엇인지 풀어 검색할 수 있습니다. 필터는 매번 현재 질문에서 읽습니다. 필요한 대화 기록과 설정까지 일치하면 Redis에 저장된 답변을 재사용합니다.
 
 ### 다국어 응답
 
-```text
-응답 언어: Auto / 한국어 / English / 日本語
-```
-
 노트 원문은 UTF-8 Markdown 그대로 수집하며, 하이브리드 모드에서는 모든 언어에 같은 임베딩 모델을 사용합니다. `response_language`는 검색 결과를 번역하지 않고 생성 단계에서 답변 언어를 정합니다. 캐시 키에도 포함되어 같은 질문의 한국어/영어/일본어 답변이 섞이지 않습니다.
 
----
+`auto`에서는 검색 결과가 없어도 마지막 질문에서 해시태그를 빼고 안내 언어를 판단합니다. 숫자나 한자만 있어 언어를 구분하기 어려우면 한국어로 안내합니다. 언어를 직접 선택했다면 그 설정이 우선합니다.
+
+## 프로젝트 구조
+
+```text
+ObsidianRagChat/
+|- app.py                         # FastAPI 요청 처리, 대화 기록과 캐시 키
+|- sync_documents.py              # 보관함 변경분 동기화
+|- frontend/                      # React 채팅 화면과 스트리밍 처리
+|- embed/                         # Markdown 읽기, 청킹, 임베딩과 Qdrant 연동
+|- search/                        # Elasticsearch, 질문 판별과 Redis
+|- rag/generator.py               # 검색과 답변 생성
+|- rag/{retrieval,comparison}.py  # 노트 순위와 비교 질문 처리
+|- rag/context.py                 # 근거 선택과 입력 길이 관리
+|- scripts/                       # 평가와 유지보수 도구
+|- tests/                         # 합성 데이터와 회귀 테스트
+|- docker-compose.yml             # 로컬 서비스와 포트 설정
+```
+
+## 검증
+
+실행용 이미지 대신 저장소 루트의 로컬 Python 3.11 가상환경에서 실행하세요.
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
+python -m scripts.evaluate_rag
+```
+
+기본 명령은 합성 데이터와 모의 API, 메모리 Qdrant를 사용합니다. 보관함·API 키·유료 호출이 필요 없으며, 처음에는 토크나이저 데이터를 내려받을 수 있습니다. 평가 명령에 `--retrieval`을 추가할 때만 유료 임베딩을 호출합니다. [테스트 범위와 한계](tests/EVALUATION.md)
 
 ## API
+
+<details>
+<summary>요청 예시와 경로</summary>
+
+두 검색 경로에 같은 요청을 보낼 수 있습니다. `query`는 1~4,000자, `top_k`는 노트 1~50개, `response_language`는 `auto`, `en`, `ko`, `ja` 중 하나입니다.
 
 | Method | Endpoint | 설명 |
 |--------|----------|------|
@@ -185,10 +201,8 @@ http://127.0.0.1:3000
 | `POST` | `/api/search/stream` | 캐시 미스 시 Responses API에서 생성 중인 텍스트를 SSE로 전달, 히트 시 저장된 답변 반환 |
 | `DELETE` | `/api/cache` | RAG 응답 캐시 삭제 |
 | `GET` | `/api/cache/stats` | Redis 캐시 통계 |
-| `GET` | `/api/notes/count` | 인덱싱된 노트 수 |
+| `GET` | `/api/notes/count` | Elasticsearch에 색인된 노트 수 |
 | `GET` | `/health` | 헬스 체크 |
-
-### `POST /api/search` 요청 예시
 
 ```json
 {
@@ -200,89 +214,26 @@ http://127.0.0.1:3000
 }
 ```
 
----
+</details>
 
-## 프로젝트 구조
-
-```text
-ObsidianRagChat/
-|- app.py                    # FastAPI 서버, 캐시, 질문 판별 라우팅
-|- sync_documents.py         # 증분 동기화 배치
-|- frontend/                 # React + Vite + TypeScript UI
-|  |- src/api/stream.ts      # SSE async generator
-|  |- src/components/        # Chat UI 컴포넌트
-|  |- src/hooks/useChat.ts   # Zustand 상태 관리
-|  |- nginx.conf             # SSE 프록시 설정
-|- embed/
-|  |- chunker.py             # 헤더 기반 청킹
-|  |- document_loader.py     # Obsidian Markdown 로더
-|  |- embedder.py            # OpenAI 임베딩 배치 처리
-|  |- vector_store.py        # Qdrant 클라이언트
-|- rag/
-|  |- generator.py           # 검색, 컨텍스트 구성, GPT 호출
-|  |- context.py             # 검색 근거를 우선하는 컨텍스트 구성
-|  |- retrieval.py           # 순위 결합과 근거 청크 병합
-|- search/
-|  |- cache.py               # Redis 캐시
-|  |- document_index.py      # Elasticsearch 인덱싱
-|  |- question_detector.py   # 독립 질문 / Follow-up 규칙 판별
-|- scripts/
-|  |- clear_cache.py         # Redis 캐시 초기화
-|  |- clear_qdrant.py        # Qdrant 컬렉션 초기화
-|  |- add_qdrant_index.py    # Qdrant payload index 추가
-|  |- evaluate_rag.py        # 합성 데이터 컨텍스트 / 벡터 검색 평가
-|- tests/
-|  |- test_chunker.py
-|  |- test_question_detector.py
-|  |- test_context.py        # 전체 답변 경로의 근거 전달
-|  |- test_sync.py           # 부분 실패와 재시도
-|  |- test_cache.py          # 캐시 장애와 키 분리
-|  |- test_indexing.py       # 원본 / 인덱스 오류 처리
-|  |- test_evaluation.py     # 평가 데이터와 지표
-|  |- EVALUATION.md          # 평가 방법, 결과, 한계
-|- docker-compose.yml
-|- Dockerfile.frontend
-|- Dockerfile.web
-|- Dockerfile.sync
-|- requirements.txt
-```
-
----
-
-## 주요 명령
+## 운영과 업데이트
 
 ```bash
-# 비밀값을 출력하지 않고 앱 상태와 검색 모드 확인
-curl http://127.0.0.1:3000/health
+# 동기화 로그 확인
+docker compose logs -f sync
 
-# 앱·키 변경을 실행 중인 스택에 반영 (DB 서비스와 볼륨 유지)
+# DB 서비스를 유지하며 앱 또는 키 변경 반영
 docker compose up -d --build --no-deps web frontend sync
-
-# 저장소 루트의 로컬 가상환경에서 합성 데이터만 평가 (유료 호출 없음)
-python -m scripts.evaluate_rag
 ```
 
-검색 결과가 없다면 보관함 마운트, 검색 모드, 최근 동기화 오류부터 확인하세요. 변경된 노트는 다음 동기화에서 재시도합니다. 일반적인 업데이트나 문제 확인을 위해 인덱스를 삭제할 필요는 없습니다.
+검색 결과가 없다면 보관함 마운트, 검색 모드, 동기화 로그부터 확인하세요. 일반적인 업데이트를 위해 색인을 지울 필요는 없습니다.
 
----
-
-## 검증
-
-테스트는 실행용 web 이미지가 아닌 저장소 루트의 Python 3.11 가상환경에서 실행합니다.
-
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest tests -q
-```
-
-회귀 테스트는 검색 근거 전달, 인덱싱 재시도, 캐시 장애를 검증합니다. 합성 노트 10개와 한·영·일 질문 30개에서 정답 청크를 제공한 근거 보존 검사는 10/30에서 30/30으로 개선됐습니다. Recall@5 = 1.000, MRR@5 = 0.907은 이전에 측정한 벡터 검색 단독 결과이며, 현재 키워드 검색이나 `gpt-6-luna` 답변을 평가한 수치가 아닙니다.
-
-이는 작은 합성 데이터의 결과이며 **실서비스 답변 정확도를 뜻하지 않습니다**. [실행 명령, 평가 방법과 한계](tests/EVALUATION.md)를 함께 확인하세요. 실제 앱 전체 검색 흐름과 생성 답변은 실제 사용 질문으로 별도 평가해야 합니다. 개인용 실행을 전제로 하며, 다중 사용자 공개 배포에는 인증과 접근 제어가 필요합니다.
-
----
+**기존 색인을 사용 중이라면** 원문이 그대로이고 색인이 온전한 노트의 호환 벡터(`text-embedding-3-small`, 1,536차원)를 재사용합니다. 앱을 다시 시작해도 이런 노트에는 새 분할 규칙이 적용되지 않습니다. 새 규칙을 적용하려면 먼저 백업하고 해당 노트만 재색인하세요. 동기화는 새 벡터를 올린 뒤 옛 벡터를 지우고, 다음 실행 때 Elasticsearch와 Qdrant를 각각 대조합니다. 두 저장소의 변경이 동시에 확정되는 것은 아닙니다.
 
 ## 보안
 
+신뢰할 수 있는 사용자 한 명의 로컬 사용을 전제로 합니다. 기본 Compose 구성에는 사용자 인증이나 노트별 권한 관리가 없습니다.
+
 - `.env` 파일은 커밋하지 마세요. `.gitignore`에 포함되어 있습니다.
 - API 키는 서버에만 두세요. `.env` 내용이나 키 값이 포함될 수 있는 Compose 설정 출력을 공유하지 마세요.
-- 개인 Obsidian vault 경로와 노트 원문이 로그에 과도하게 남지 않도록 운영 환경에서는 로그 레벨을 조정하는 것을 권장합니다.
+- 로그에 질문이나 보관함 경로가 남을 수 있습니다. 공유하기 전에 내용을 확인하세요.

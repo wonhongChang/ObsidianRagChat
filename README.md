@@ -1,6 +1,6 @@
 # Obsidian RAG Chat
 
-Ask questions about your Obsidian notes in English, Korean, or Japanese. Search by text or tag with Elasticsearch, or add vector retrieval with Qdrant. Answers stream as they are generated.
+Ask a question in English, Korean or Japanese and check the answer against your Obsidian notes. The app runs on your machine, searches Markdown files and streams answers with numbered sources. It uses OpenAI for generation, even in keyword mode.
 
 [English](README.md) | [한국어](README_KO.md) | [日本語](README_日本語.md)
 
@@ -8,56 +8,18 @@ Ask questions about your Obsidian notes in English, Korean, or Japanese. Search 
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?logo=docker&logoColor=white)](https://www.docker.com/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
 
----
-
-## Architecture
-
-![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
-
-```text
-Browser :3000
-    |
-    v
-[nginx] React + Vite + TypeScript
-    |  SSE proxy -> /api/*
-    v
-[app.py] FastAPI
-    |- Rule-based independent/follow-up question detection
-    |- Redis cache lookup -> immediate response on hit (30 min TTL)
-    |
-    v
-[rag/generator.py]
-    |- Follow-up -> query rewrite with previous user topic retained
-    |- Tag extraction -> Elasticsearch path filter
-    |- Default: Elasticsearch lexical retrieval; optional: Qdrant + filename ranks (RRF)
-    |- Exact document copies share a result slot; distinct versions stay separate
-    |- response_language control for Korean/English/Japanese answers
-    |- Up to 4 supporting chunks per note + bounded neighboring context
-    |- gpt-6-luna -> OpenAI Responses text deltas -> SSE
-    |
-    v
-[sync_documents.py]
-    |- MD5-based incremental sync
-    |- Header-aware chunking (512 tokens, 50 overlap)
-    |- Elasticsearch document index
-    |- Optional: text-embedding-3-small -> Qdrant chunk upserts
-```
-
-Without an embedding key, queries and sync use Elasticsearch only; no Qdrant connection or embedding call is needed. In hybrid mode, reciprocal rank fusion (RRF) combines vector and filename/path ranks, not full-text BM25 and vectors. Explicit folder names help scope project questions without restricting the search to that folder. Filename matches do not overwrite vector similarity scores; multiple supporting chunks are kept within a per-note token budget. New vectors are uploaded before old ones are removed; Qdrant and Elasticsearch are checked independently so partial sync failures can be retried.
-
----
-
 ## Demo
 
 The screenshots use public synthetic notes and scripted hybrid search, follow-up, and cache-hit examples. The displayed answers, timing, and usage are illustrative, not live model outputs or performance measurements.
 
+![English answer demo](assets/screenshots/demo-en-answer.png)
+
+<details>
+<summary>Start screen, tag filter, follow-up and cache hit</summary>
+
 ### Start Screen
 
 ![English demo start](assets/screenshots/demo-en.png)
-
-### Answer Screen
-
-![English answer demo](assets/screenshots/demo-en-answer.png)
 
 ### Tag-Filtered Answer
 
@@ -71,9 +33,60 @@ The screenshots use public synthetic notes and scripted hybrid search, follow-up
 
 ![English cache demo](assets/screenshots/demo-en-cache.png)
 
-Open `http://127.0.0.1:3000?lang=en` for the start screen. Add `&demo=answer`, `&demo=tag`, `&demo=followup`, or `&demo=cache` to load the corresponding sample conversation.
+Open `http://127.0.0.1:3000?lang=en` for the start screen. Add `&demo=answer`, `&demo=tag`, `&demo=followup`, or `&demo=cache` to load the corresponding sample conversation. These links prefill the chat. Sending a new message uses your configured backend and may include the sample conversation.
 
----
+</details>
+
+## What improved?
+
+A correct search hit is only useful if the model sees it and attributes it to the right note. On a public fixture with **30 known passages**, keeping the matched text first preserved the supporting sentence in **30/30** cases, up from **10/30** when only the beginning of a note was supplied. This checks context assembly, not answer accuracy.
+
+A separate review compared actual model answers on the same synthetic questions before and after a change to tagged comparisons. A pass required both a correct answer and citations supporting its factual claims.
+
+| Question set | Before | After |
+|---|---:|---:|
+| General questions | 35/36 | 35/36 |
+| Controlled fifth-place candidates | 6/9 | 9/9 |
+| Similar settings across environments (6 comparisons × 3 languages) | 5/18 | 18/18 |
+
+Retrieval alone found both values but sometimes the model still said one was missing. Giving each value its source number alongside the original excerpts resolved the targeted cases. The same questions informed the fix, so this is a regression result, not a measure of accuracy on new notes. [Review criteria, rejected variants and token costs](tests/EVALUATION.md#paired-answer-review)
+
+## Architecture
+
+![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
+
+The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index, builds a numbered set of excerpts and streams the answer. The note limit counts files, not passages.
+
+| Search path | Which notes compete? |
+|---|---|
+| Keyword search (default) | Elasticsearch searches filenames and text, giving filenames triple weight. An optional tag filter narrows the search. No embedding key or Qdrant is needed. |
+| Hybrid, no tag | Qdrant ranks passages by meaning. Elasticsearch supplies filename and folder candidates across pages. Reciprocal Rank Fusion (RRF) combines the two **note rankings**, not vector and full-text scores. A folder name is a hint, not a filter. |
+| Hybrid, with tags | Elasticsearch lists every path matching at least one tag. Qdrant ranks passages only within that set, without a title boost. No matching paths means no query embedding. A filter error never widens the search to the whole vault. |
+
+<details>
+<summary>How chunks, rankings and comparison evidence are selected</summary>
+
+**When a body match can move up.** For untagged hybrid requests of at least five notes, the app can make one extra Elasticsearch lookup. If the only body match or the leader by at least 30% is already a vector candidate below fifth place, it can move to fifth. The path and content hash must agree across indexes. The first four stay put. Single-fragment queries and failed lookups skip this body adjustment.
+
+**Comparing two subjects.** For untagged hybrid requests of five or more notes without a clear body leader, only the last slot is reconsidered. If it repeats clues found in two earlier notes, a single candidate that adds a new clue about the other subject can replace it.
+
+For explicit Korean comparisons such as `Atlas에서 구독 내역과 결제 내역을 각각 비교해 줘`, the app may also search the two subjects separately. All selected notes must be in the named folder. Only existing candidates in that folder compete. The split searches select a note; the original question still determines its supporting passages.
+
+**Comparisons within a tag.** For hybrid requests of at least five notes, a question like `#Ops Compare production and staging timeout defaults` can bring in the missing side. The app protects a last note that already gives a quantity for a requested environment. A single candidate can replace it when the scores are close or when a table row matches the missing environment, field (or documented alias) and unit. The note limit and embedding request count stay the same.
+
+For a standalone comparison of defaults, the app can place the two values and their source numbers next to each other in the model input. This adds some input tokens but keeps the original excerpts. The lookup is omitted when the match is ambiguous.
+
+**From Markdown to passages.** The hybrid index splits on level 1–3 headings and can combine short sibling sections. Long sections use windows of up to 512 tokens, with about 50 tokens of overlap. Window boundaries preserve complete characters, including Korean and Japanese.
+
+**From passages to an answer.** The count limits notes, not passages. Hybrid search ignores tag-only opening blocks in multi-chunk notes with a known chunk count. When titles tie, up to two distinct passages per note help break the tie. Exact copies still share a result slot.
+
+The app keeps up to five distinct primary matches per selected note. If the global candidate list fills up, it can reuse the query vector to look for missing evidence inside those notes. This can add a Qdrant round trip, not another embedding call. A failed lookup leaves the original hits intact. Multiple hits share a smaller allowance for neighboring text, so distant exceptions may still be missing.
+
+**Optional evidence.** Hybrid search can add one short passage (up to 128 tokens) from matches ranked 6–10 within a selected note. It must match two query terms and either have a heading that matches two terms or sit next to a primary match.
+
+When the five primary matches miss a function's defaults, a table row or a parameter list, the app also checks the original vector hits for those structures. It can append one more whole chunk across all notes (up to 512 tokens, space permitting) without changing note order or making another request. The model is asked to cite each fact separately and to distinguish missing evidence in an excerpt from missing information in the full note.
+
+</details>
 
 ## Stack
 
@@ -87,8 +100,6 @@ Open `http://127.0.0.1:3000?lang=en` for the start screen. Add `&demo=answer`, `
 | LLM | `gpt-6-luna` (server-selected, OpenAI Responses API) |
 | Embedding | text-embedding-3-small (1536 dimensions, filename prefix included) |
 | Runtime | Docker + Docker Compose |
-
----
 
 ## Quick Start
 
@@ -112,47 +123,77 @@ QDRANT_URL=
 QDRANT_API_KEY=
 ```
 
-The app reads `OPENAI_API_KEY` for answers and follow-up rewriting. A blank `OPENAI_EMBEDDING_API_KEY` selects lexical search; there is no automatic fallback to the generation key. For hybrid search, configure Qdrant and set the embedding variable to a dedicated authorized key or explicitly reference the same key as shown above. Existing `text-embedding-3-small` vectors (1536 dimensions) do not need a forced rebuild. Incremental sync fills missing or changed notes.
+The app uses `OPENAI_API_KEY` for answers and follow-up rewriting. It never silently reuses that key for embeddings. To enable hybrid search, configure Qdrant and set `OPENAI_EMBEDDING_API_KEY` explicitly.
 
-Start all services on a new install:
+**Data sharing and costs**
+
+Start with a vault containing only notes you are authorized to share with the configured services. For an uncached answer, OpenAI receives the question and selected note excerpts, including filenames and tags. Follow-ups can send conversation history both for rewriting and for answering. These calls can incur charges even in keyword mode. Hybrid mode also sends filenames, passages and search queries for embedding and stores vectors and note content in the configured Qdrant instance.
+
+If local matching does not settle a folder comparison, the two phrases extracted from the question may be sent to OpenAI in one additional paid embedding request, followed by one batched Qdrant lookup. No note text is added to that embedding request.
 
 ```bash
 docker compose up -d --build
+
+# Check the app and retrieval mode
+curl http://127.0.0.1:3000/health
 ```
 
-Open:
-
-```text
-http://127.0.0.1:3000
-```
+[http://127.0.0.1:3000](http://127.0.0.1:3000)
 
 Compose publishes the UI and API proxy at `127.0.0.1:3000`, Elasticsearch at `127.0.0.1:9201`, and Redis at `127.0.0.1:6379`. Containers use `elasticsearch:9200` and `redis:6379`. Existing deployments must recreate services for new port bindings to take effect; back up persistent data before a database upgrade. Loopback is not authentication: do not expose these ports through a tunnel, public proxy, or LAN binding without authentication and per-vault access controls.
 
-Uncached answers send the question and selected note excerpts to OpenAI; follow-up rewriting can send relevant chat history. These calls can incur charges even in lexical mode. Hybrid mode also sends note chunks and queries for embedding, and stores vectors and note payloads in the configured Qdrant deployment. Choose an appropriate vault before starting sync.
-
----
-
 ## Usage
 
+Put `#DemoRAG #Ops` at the top of a note, before the first blank line or Markdown heading. Multiple tags match **any** of them. Try this conversation with a tagged note describing your cache:
+
 ```text
-"Summarize the Obsidian RAG Chat sync strategy"
-"#DemoRAG Explain the cache behavior"
-"Then how is the TTL decided?"
+#DemoRAG Explain how the answer cache works.
+And how long does it last? #DemoRAG
 ```
 
-The app distinguishes standalone questions from follow-ups. Follow-up questions are rewritten into standalone search queries before retrieval, while repeated standalone questions hit Redis with a normalized cache key.
+A leading tag starts a new question. For the follow-up above, the tag at the end keeps the same filter while the app uses recent conversation to clarify “it”. The filter always comes from the current question. Redis can reuse the answer for matching requests, including relevant history.
 
 ### Multilingual Answers
 
-```text
-Response language: Auto / Korean / English / Japanese
-```
-
 Vault Markdown is indexed as UTF-8 text. In hybrid mode, all languages share the same embedding model. `response_language` controls generation, not retrieval, and is included in the Redis cache key so answers in different languages do not collide.
 
----
+With `auto`, the app checks the latest question, excluding hashtags, even when no notes match. If the language is unclear (for example, only digits or kanji), the empty-result message defaults to Korean. An explicit language takes priority.
+
+## Project Structure
+
+```text
+ObsidianRagChat/
+|- app.py                         # FastAPI endpoints, history and cache keys
+|- sync_documents.py              # Incremental vault sync
+|- frontend/                      # React chat and streaming client
+|- embed/                         # Markdown loading, chunking, embeddings and Qdrant
+|- search/                        # Elasticsearch, question classification and Redis
+|- rag/generator.py               # Search and generation
+|- rag/{retrieval,comparison}.py  # Note ranking and comparison rules
+|- rag/context.py                 # Evidence selection and context limits
+|- scripts/                       # Offline evaluation and maintenance
+|- tests/                         # Synthetic fixtures and regression checks
+|- docker-compose.yml             # Local services and port bindings
+```
+
+## Verification
+
+From the repository root in a local Python 3.11 virtual environment, not the runtime image:
+
+```bash
+python -m pip install -r requirements-dev.txt
+python -m pytest tests -q
+python -m scripts.evaluate_rag
+```
+
+The default commands use synthetic data, mocked services and in-memory Qdrant. No vault, keys or paid calls are required. The first run may download tokenizer data. Only the optional `--retrieval` benchmark calls paid embeddings. [Test coverage and limitations](tests/EVALUATION.md)
 
 ## API
+
+<details>
+<summary>Request and endpoints</summary>
+
+Both search endpoints accept the same input. `query` takes 1–4,000 characters, `top_k` limits notes (1–50), and `response_language` accepts `auto`, `en`, `ko` or `ja`.
 
 ```json
 {
@@ -170,91 +211,28 @@ Vault Markdown is indexed as UTF-8 text. In hybrid mode, all languages share the
 | `POST` | `/api/search/stream` | For an uncached answer, forwards Responses API text deltas as SSE; cache hits return the stored answer |
 | `DELETE` | `/api/cache` | Clear RAG response cache |
 | `GET` | `/api/cache/stats` | Cache statistics |
-| `GET` | `/api/notes/count` | Indexed note count |
+| `GET` | `/api/notes/count` | Number of notes indexed in Elasticsearch |
 | `GET` | `/health` | Health check |
 
----
+</details>
 
-## Project Structure
-
-```text
-ObsidianRagChat/
-|- app.py                    # FastAPI server, cache, and question routing
-|- sync_documents.py         # Incremental sync worker
-|- frontend/                 # React + Vite + TypeScript UI
-|  |- src/api/stream.ts      # SSE async generator
-|  |- src/components/        # Chat UI components
-|  |- src/hooks/useChat.ts   # Zustand chat state
-|  |- nginx.conf             # SSE proxy configuration
-|- embed/
-|  |- chunker.py             # Header-aware Markdown chunking
-|  |- document_loader.py     # Obsidian Markdown loader
-|  |- embedder.py            # OpenAI embedding batch processing
-|  |- vector_store.py        # Qdrant collection helpers
-|- rag/
-|  |- generator.py           # Retrieval, context building, and GPT calls
-|  |- context.py             # Matched-evidence-first context assembly
-|  |- retrieval.py           # Rank fusion and supporting-chunk grouping
-|- search/
-|  |- cache.py               # Redis answer cache
-|  |- document_index.py      # Elasticsearch indexing
-|  |- question_detector.py   # Standalone/follow-up detection
-|- scripts/
-|  |- clear_cache.py         # Clear Redis cache
-|  |- clear_qdrant.py        # Reset Qdrant collection
-|  |- add_qdrant_index.py    # Add Qdrant payload indexes
-|  |- evaluate_rag.py        # Synthetic context / vector retrieval evaluation
-|- tests/
-|  |- test_chunker.py
-|  |- test_question_detector.py
-|  |- test_context.py        # Evidence in all answer paths
-|  |- test_sync.py           # Partial failure and retry scenarios
-|  |- test_cache.py          # Cache outages and key isolation
-|  |- test_indexing.py       # Source/index error handling
-|  |- test_evaluation.py     # Evaluation fixture and metrics
-|  |- EVALUATION.md          # Methodology, results, and limits
-|- docker-compose.yml
-|- Dockerfile.frontend
-|- Dockerfile.web
-|- Dockerfile.sync
-|- requirements.txt
-```
-
----
-
-## Commands
+## Operations and upgrades
 
 ```bash
-# Check the running app and retrieval mode without printing credentials
-curl http://127.0.0.1:3000/health
+# Follow the sync log
+docker compose logs -f sync
 
-# Apply app/key changes to a running stack; keep database services and volumes
+# Apply app or key changes without recreating database services
 docker compose up -d --build --no-deps web frontend sync
-
-# Local virtual environment, repository root; synthetic fixtures, no paid calls
-python -m scripts.evaluate_rag
 ```
 
-Clearing either index is not an upgrade or troubleshooting step. The sync worker retries changed documents; check the mounted vault, retrieval mode, and sync errors first.
+If search is empty, check the vault mount, retrieval mode and sync logs first. Do not clear an index as a routine upgrade step.
 
----
-
-## Verification
-
-Set up a local Python 3.11 virtual environment for tests, install `requirements-dev.txt`, then run regression tests from the repository root:
-
-```bash
-python -m pip install -r requirements-dev.txt
-python -m pytest tests -q
-```
-
-The regression suite covers evidence delivery, indexing retries, and cache outages. On a synthetic set of 10 notes and 30 Korean/English/Japanese questions, known-evidence retention improved from 10/30 to 30/30. A historical vector-only run recorded Recall@5 = 1.000 and MRR@5 = 0.907; it did not score the current lexical mode or answers generated by `gpt-6-luna`.
-
-These are small-fixture checks, **not production answer-accuracy claims**. See [test commands, methodology, and limitations](tests/EVALUATION.md). The full application retrieval path and generated-answer quality need separate real-query evaluation. Deployment is intended for personal use; public multi-user hosting needs authentication and access control.
-
----
+**Upgrading an existing index?** Sync reuses complete, unchanged notes with compatible 1,536-dimensional `text-embedding-3-small` vectors. Restarting does not apply new chunk boundaries to those notes. To adopt them, back up the index and plan a targeted reindex. Sync uploads replacement vectors before removing old ones and checks Elasticsearch and Qdrant independently on the next pass. The two writes are not atomic.
 
 ## Security
+
+The app is intended for one trusted user. The default Compose stack does not provide authentication or per-note permissions.
 
 - Do not commit `.env`; it is covered by `.gitignore`.
 - Keep all API keys private. Do not print `.env`, share expanded Compose output, or put keys in the frontend.
