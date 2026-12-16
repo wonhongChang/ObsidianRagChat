@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="1280" height="940" viewBox="0 0 1280 940" role="img" aria-labelledby="title desc">
 <title id="title">Obsidian RAG Chat architecture</title>
-<desc id="desc">React sends questions to FastAPI. A Redis hit skips search and generation. Otherwise the app retrieves notes, numbers excerpts and either streams a generated answer or computes a two-quote comparison. The sync worker updates Elasticsearch and optionally Qdrant.</desc>
+<desc id="desc">React sends questions to FastAPI. A Redis hit skips search and generation. Otherwise the app searches the index, groups passages by note and asks OpenAI to cite the numbered notes in its answer. A separate sync worker updates Elasticsearch and, in hybrid mode, Qdrant.</desc>
 <defs>
 <marker id="arrow" viewBox="0 0 10 10" markerWidth="5" markerHeight="5" refX="9" refY="5" orient="auto"><path d="M0 0L10 5 0 10z" fill="#50637b"/></marker>
 <style>
@@ -41,7 +41,7 @@ text{font-family:"Segoe UI",Arial,sans-serif;fill:#172940;font-size:18px}
 <g class="blue" transform="translate(19 19)"><g fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M2 5h11M2 12h18M2 19h11M16 7l5 5-5 5"/></g></g>
 <text x="54" y="39" class="label">Response</text>
 <text x="20" y="72" class="muted">Stream (SSE) or JSON</text>
-<text x="20" y="99" class="muted">Answer + cited notes</text>
+<text x="20" y="99" class="muted">Answer + source list</text>
 </g>
 <path class="connector" d="M246 164H289"/>
 <path class="connector" d="M541 164H584"/>
@@ -63,35 +63,26 @@ text{font-family:"Segoe UI",Arial,sans-serif;fill:#172940;font-size:18px}
 <text x="56" y="553" class="sub">Hybrid · with tags</text>
 <text x="56" y="580" class="muted">Filter paths, then rank by vector</text>
 <g transform="translate(438 373)">
-<rect class="teal" width="261" height="176" rx="12" stroke-width="1.6"/>
+<rect class="teal" width="306" height="176" rx="12" stroke-width="1.6"/>
 <g class="teal" transform="translate(19 19)"><g fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M4 2h11l5 5v15H4zM14 2v6h6M8 12h8M8 16h6"/></g></g>
 <text x="54" y="39" class="label">Evidence</text>
-<text x="20" y="72" class="muted">Group hits by note</text>
-<text x="20" y="99" class="muted">Keep matched text</text>
-<text x="20" y="126" class="muted">Number the excerpts</text>
-<text x="20" y="153" class="muted">Fit the token budget</text>
+<text x="20" y="72" class="muted">Group matches by note</text>
+<text x="20" y="99" class="muted">Keep the relevant passages</text>
+<text x="20" y="126" class="muted">Assign one number per note</text>
+<text x="20" y="153" class="muted">Stay within the token budget</text>
 </g>
 <path class="connector" d="M384 461H433"/>
-<path class="connector" d="M699 461H739V380H776"/>
-<path class="connector" d="M739 461V540H776"/>
-<circle cx="739" cy="461" r="4.8" fill="#50637b"/>
-<g transform="translate(781 312)">
-<rect class="blue" width="386" height="136" rx="12" stroke-width="1.6"/>
+<path class="connector" d="M744 461H793"/>
+<g transform="translate(798 373)">
+<rect class="blue" width="446" height="176" rx="12" stroke-width="1.6"/>
 <g class="blue" transform="translate(19 19)"><g fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><path d="M3 4h18M3 10h12M3 16h7M13 18l3 3 6-7"/></g></g>
-<text x="54" y="39" class="label">General answers</text>
-<text x="20" y="72" class="muted">OpenAI generates text with citations.</text>
-<text x="20" y="99" class="muted">In chat, tokens appear as they arrive.</text>
+<text x="54" y="39" class="label">Answer generation</text>
+<text x="20" y="72" class="muted">Send the question and excerpts to OpenAI</text>
+<text x="20" y="99" class="muted">Include chat history for follow-ups</text>
+<text x="20" y="126" class="muted">Ask the model to cite notes by number</text>
+<text x="20" y="153" class="muted">Stream the answer as it arrives</text>
 </g>
-<g transform="translate(781 475)">
-<rect class="teal" width="386" height="135" rx="12" stroke-width="1.6"/>
-<g class="teal" transform="translate(19 19)"><g fill="none" stroke="currentColor" stroke-width="1.95" stroke-linecap="round" stroke-linejoin="round"><rect x="4" y="2" width="16" height="20" rx="2"/><path d="M8 6h8M8 11h.1m3.9 0h.1m3.9 0h.1M8 15h.1m3.9 0h.1m3.9 0v3.5M8 19h.1m3.9 0h.1"/></g></g>
-<text x="54" y="39" class="label">Simple price comparisons</text>
-<text x="20" y="72" class="muted">OpenAI extracts two price quotes.</text>
-<text x="20" y="99" class="muted">Python checks prices and computes totals.</text>
-</g>
-<path class="connector" d="M1167 380H1210V233"/>
-<path d="M1167 540H1210V380" fill="none" stroke="#50637b" stroke-width="2.6"/>
-<circle cx="1210" cy="380" r="4.8" fill="#50637b"/>
+<path class="connector" d="M1104 373V233"/>
 <text x="36" y="649" class="sub">Cache write</text>
 <text x="167" y="649" class="muted">Save a completed answer only if the cache was not invalidated during the request.</text>
 <path d="M36 673H1244" stroke="#dbe4ee" stroke-width="2"/>

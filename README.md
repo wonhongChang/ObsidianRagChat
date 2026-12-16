@@ -48,11 +48,11 @@ Open `http://127.0.0.1:3000?lang=en` after starting the app. Append `&demo=answe
 
 ## Architecture
 
-![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
+![The app checks Redis, searches indexed notes on a cache miss and generates an answer with numbered citations. A separate worker indexes the vault.](assets/architecture/obsidian_rag_architecture_enterprise.png)
 
 [Open the full-size diagram](assets/architecture/obsidian_rag_architecture_enterprise.svg)
 
-The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index and numbers the matching excerpts. The note limit counts files, not passages.
+The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a cache miss, it searches the vault index and groups matching passages by note. The search limit counts notes, not passages.
 
 **How notes are split.** The hybrid index uses Markdown headings (levels 1–3) to split notes into sections. It can combine short sections at the same level. Long sections are split into chunks of up to 512 tokens with about 50 tokens of overlap, keeping Korean and Japanese characters intact.
 
@@ -64,7 +64,7 @@ The sync worker checks for changed notes on startup and waits ten minutes betwee
 | Hybrid, no tag | Qdrant ranks passages by meaning. Elasticsearch supplies filename and folder candidates across pages. Reciprocal Rank Fusion (RRF) combines the two **note rankings**, not vector and full-text scores. A folder name is a hint, not a filter. |
 | Hybrid, with tags | Elasticsearch lists every path matching at least one tag. Qdrant ranks passages only within that set, without a title boost. No matching paths means no query embedding. A filter error never widens the search to the whole vault. |
 
-Most answers appear as the model writes them. For [simple price comparisons](tests/EVALUATION.md#price-comparisons), the app checks the sources, quantities, rates and one-time fees. In the two-quote example shown above, Python calculates both totals and the difference. For three or more quotes, it sorts them by total cost. If verification is inconclusive, the app may make a second model request for a regular answer using the full context.
+**How citations work.** The app assigns each selected note a number and asks the model to cite that number next to each fact the note supports. Select a citation such as `[1]` in the answer to preview the note.
 
 <details>
 <summary>Ranking rules, comparisons and additional evidence</summary>
@@ -93,7 +93,7 @@ When the five primary matches miss a function's defaults, a table row or a param
 
 ### From search to answer
 
-The [24-question review](tests/EVALUATION.md#everyday-questions) used one vault of 36 fictional notes in three languages. For questions about changed plans, rental prices and other everyday decisions, we checked which notes the app found, whether the conclusion was right and whether the cited text supported the details.
+The [24-question review](tests/EVALUATION.md#everyday-questions) used one vault of 36 fictional notes in three languages. It covered changed plans, follow-ups and questions the notes could not answer. We checked which notes the app found, whether the conclusion was right and whether the cited text supported the details.
 
 ### Before and after
 
@@ -151,7 +151,7 @@ The app uses `OPENAI_API_KEY` for answers and follow-up rewriting. It never sile
 
 Start with a vault containing only notes you are authorized to share with the configured services. For an uncached answer, OpenAI receives the question and selected note excerpts, including filenames and tags. Follow-ups can send conversation history both for rewriting and for answering. These calls can incur charges even in keyword mode. Hybrid mode also sends filenames, passages and search queries for embedding and stores vectors and note content in the configured Qdrant instance.
 
-If local matching does not settle a folder comparison, the two phrases extracted from the question may be sent to OpenAI in one additional paid embedding request, followed by one batched Qdrant lookup. No note text is added to that embedding request.
+Some comparisons may require a second model call if the app cannot verify the extracted values against the notes. If local matching does not settle a folder comparison, the two phrases extracted from the question may be sent to OpenAI in one additional paid embedding request, followed by one batched Qdrant lookup. No note text is added to that embedding request.
 
 ```bash
 docker compose up -d --build
@@ -208,7 +208,6 @@ ObsidianRagChat/
 |- search/                        # Elasticsearch, question classification and Redis
 |- search/notes.py                # Keyword and hybrid search execution
 |- rag/generator.py               # Model input, generation and answer events
-|- rag/price_comparison.py        # Source checks, totals and price rankings
 |- rag/{retrieval,comparison}.py  # Note ranking and comparison rules
 |- rag/context.py                 # Evidence selection and context limits
 |- scripts/                       # Offline evaluation and maintenance
@@ -259,7 +258,7 @@ Both search endpoints accept the same input. `query` takes 1–4,000 characters,
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/api/search` | Full RAG answer |
-| `POST` | `/api/search/stream` | Streams the answer and sources via SSE. Calculated comparisons and cache hits send the answer text in one event |
+| `POST` | `/api/search/stream` | Sends answer text, the source list and a completion event via SSE. Cached answers arrive in a single text event |
 | `DELETE` | `/api/cache` | Clear RAG response cache |
 | `GET` | `/api/cache/stats` | Redis keyspace statistics, not the answer reuse rate |
 | `GET` | `/api/notes/count` | Number of notes indexed in Elasticsearch |
