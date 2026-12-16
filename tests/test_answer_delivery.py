@@ -120,6 +120,71 @@ def test_followup_cache_is_scoped_to_the_conversation(delivery):
     assert delivery.request.call_count == 3
 
 
+@pytest.mark.parametrize("stream", [True, False])
+def test_price_comparison_only_delivers_and_caches_the_calculated_answer(delivery, stream, monkeypatch):
+    x = delivery
+    query = "Which is cheaper for two nights?"
+    x.g.search_relevant_notes.return_value = [
+        Obj(id=i, score=.9, payload={"filename": f"{name}.md", "chunk_text": body})
+        for i, name, body in ((1, "Elm", "Elm $7 per night plus $3 once."),
+                              (2, "Ash", "Ash $9 per night."))
+    ]
+    extraction = {"status": "comparable", "quantity": 2, "offers": [
+        {"name": "Elm", "source": 1, "rate": "$7", "once": "$3"},
+        {"name": "Ash", "source": 2, "rate": "$9", "once": None},
+    ]}
+    create = Mock(return_value=Obj(status="completed", output_text=json.dumps(extraction)))
+    monkeypatch.setattr(x.g.openai_client.responses, "create", create)
+    answer, sources, cached = fetch(x, stream, query=query)
+    assert not cached and "offers" not in answer and answer.endswith("Elm is cheaper by $1.")
+    assert (answer, sources, True) == fetch(x, not stream, query=query)
+    create.assert_called_once()
+    assert create.call_args.kwargs["store"] is False
+    x.request.assert_not_called()
+
+
+@pytest.mark.parametrize("stream", [True, False])
+def test_price_selection_preserves_original_ids_and_context(delivery, stream, monkeypatch):
+    x = delivery
+    x.g.search_relevant_notes.return_value = [
+        Obj(id=i, score=.9, payload={"filename": f"{name}.md", "chunk_text": text})
+        for i, (name, text) in enumerate([
+            ("Bus", "Fare $2"), ("Elm", "$7 per night plus $3 once."),
+            ("Snack", "Snack $4"), ("Trip", "Walk 12 minutes"), ("Ash", "$9 per night.")], 1)
+    ]
+    data = {"status": "comparable", "quantity": 2, "offers": [
+        {"name": "Elm", "source": 2, "rate": "$7", "once": "$3"},
+        {"name": "Ash", "source": 5, "rate": "$9", "once": None},
+    ]}
+    create = Mock(return_value=Obj(status="completed", output_text=json.dumps(data)))
+    monkeypatch.setattr(x.g.openai_client.responses, "create", create)
+    query = "Which is cheaper for two nights, Elm or Ash?"
+    answer, sources, _ = fetch(x, stream, query=query)
+    assert len(sources) == 5 and "[노트 2]" in answer and "[노트 5]" in answer
+    assert answer.endswith("Elm is cheaper by $1.")
+    assert "Fare $2" in create.call_args.kwargs["input"][-1]["content"]
+    x.request.assert_not_called()
+    data["offers"][1].update(name="Bus", source=1, rate="$2")
+    create.return_value.output_text = json.dumps(data)
+    x.cache.clear()
+    assert fetch(x, stream, query=query)[0] == x.state.draft
+    assert "Fare $2" in x.request.call_args.args[0][-1]["content"]
+    # Matching IDs alone are insufficient. Never expose a calculated winner
+    # or a claim of missing evidence just because the extracted amount is bad.
+    data["offers"][1].update(name="Ash", source=5, rate="$8")
+    create.return_value.output_text = json.dumps(data)
+    x.cache.clear()
+    assert fetch(x, stream, query=query)[0] == x.state.draft
+    assert x.request.call_count == 2
+
+
+def test_inconclusive_price_extraction_counts_both_requests(delivery):
+    response = Obj(usage=Obj(input_tokens=20, output_tokens=5, total_tokens=25))
+    first = {"prompt_tokens": 13, "completion_tokens": 2, "total_tokens": 15}
+    assert delivery.g._answer_usage(first, response) == {
+        "prompt_tokens": 33, "completion_tokens": 7, "total_tokens": 40}
+
+
 def test_cache_distinguishes_identifier_case_and_response_language(delivery):
     for query, language in [("ModeX", "ko"), ("Modex", "ko"), ("ModeX", "ja")]:
         delivery.state.draft = f"{query} ({language})"

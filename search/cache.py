@@ -7,7 +7,7 @@ import hashlib
 import logging
 
 logger = logging.getLogger(__name__)
-CACHE_VERSION = "v13"
+CACHE_VERSION = "v16"
 GENERATION_KEY = "rag:generation"
 
 load_dotenv()

@@ -4,6 +4,7 @@ These checks answer different questions. A relevant file in the top five can sti
 
 | Question | Evidence | Reproducibility |
 |---|---|---|
+| How did the complete search and answer path handle everyday questions? | [Everyday questions](#everyday-questions) | Recorded hybrid run on new synthetic notes, not part of CI |
 | Did the supporting sentence reach the model input? | [30 known passages](#reproducible-fixture) | Public, no API key |
 | Did vector search find the expected file? | [Historical vector-only run](#isolated-vector-retrieval-optional-paid-api) | Public fixture, paid embeddings |
 | Did the generated answer say the right thing and cite it correctly? | [Paired answer review](#paired-answer-review) | Historical review, not part of the public test command |
@@ -16,6 +17,56 @@ These checks answer different questions. A relevant file in the top five can sti
 [GitHub Actions](../.github/workflows/ci.yml) runs on pushes to `main`, pull requests and manual dispatch. The backend job uses Python 3.11, runs `pip check`, pytest and the public 30-question context report. It enables the opt-in BuildKit test with `TEST_DOCKER_BUILD_CONTEXT=1`. That test checks a synthetic directory against the repository's Docker ignore rules. The frontend job uses Node 22 for the stream tests, lint and a production build. A separate job builds the web, sync and frontend images without starting the stack or publishing images.
 
 The jobs do not use a vault, service credentials or paid inference. Package installation, image pulls and the first tokenizer download still require network access. A green run does **not** measure the accuracy of generated answers or prove that a live index is up to date.
+
+## Everyday questions
+
+On 2026-12-16, we tested the backend at `d67769a` on **36 new fictional notes in one index**. We fixed the notes, questions and scoring criteria before the run. The 24 questions were distinct, eight each in Korean, English and Japanese. They covered direct and cross-language lookup, changed plans, comparisons, follow-ups, tags and missing information. Each follow-up used the actual answer to its opening question.
+
+We ran the sync worker once, then called `/api/search/stream` through FastAPI's test client with the default five-note limit and automatic language selection. The test used isolated Elasticsearch and Redis instances, in-memory Qdrant, live embeddings and `gpt-6-luna`. We scored the first uncached answer only.
+
+| Check | Result |
+|---|---:|
+| All required notes retrieved, excluding three questions with no recorded answer | 21/21 |
+| Required passages present in the actual model input for those questions | 21/21 |
+| Correct main conclusion or appropriate abstention | 23/24 |
+| All required details, scope and supporting citations under the strict rubric | 21/24 |
+
+One answer identified different rental providers as cheaper in its opening and closing sentences, despite calculating both totals correctly. It failed both answer checks. Two more answers failed the stricter review: a handkerchief became a hand towel, and a statement about an unknown instructor did not clearly limit its scope to the excerpts. Neither was a wrong source number.
+
+This is a single recorded run, not an accuracy estimate for personal vaults or a comparison with earlier fixed-excerpt studies. The notes were short, three questions used tags and three required only an abstention. Review was model-assisted, not a user study. It used 19,562 answer tokens, 545 rewrite tokens and 4,529 embedding tokens including indexing. The question packets, model responses and individual judgments are kept separately from the public fixture.
+
+## Price comparisons
+
+**Multiple sellers (v16).** For a price ranking, the server looks for one group of 3–10 quotes among the retrieved notes. It checks the proposed group against the structured response and preserves the original citation numbers when sorting. The default search returns at most five notes. A failed check sends the whole question to the regular answer path, which does not guarantee a correct ranking.
+
+| Matched comparison against v15 | Strict passes before / after | Completed Python calculations before / after |
+|---|---:|---:|
+| Archived 120 questions | 105 / 109 | 15 / 22 |
+| Three-seller subset of those 120 | 3 / 7 | 0 / 7 |
+| Independent 12 (9 simple, 3 boundary cases) | 5 / 7 | 0 / 2 |
+
+We replayed the archived retrieval results and identical model requests, paying for nine changed extractions. The new set used 39 synthetic notes, live retrieval and generation, with identical requests shared across versions. On those 12 questions, correct conclusions rose from 7 to 8. Strict scoring also requires complete citations and all requested conditions. Neither set lost a previously correct answer. The new descending four-seller example was sorted correctly; only **2 of 9** new simple comparisons reached Python. The three boundary cases stayed on ordinary generation. All nine newly calculated answers across both sets had correct amounts, ordering and citations. This small sample does not establish reliability on other queries. Answer tokens rose 0.8% on the archive and 23.2% on the new set, including fallback calls.
+
+### Earlier two-quote checks
+
+The conflicting rental recommendation above motivated a separate answer path. When more than two excerpts contain prices, the server looks for a pair using words shared with the question in filenames or excerpts. It keeps all search results and original source IDs. A structured model call sees the full context and the proposed IDs and money tokens. The calculator checks the returned IDs, amounts, rate cues and quantity before using decimal arithmetic for the totals and decision. The streaming endpoint sends calculated text in one event, followed by sources and completion. It never streams the extraction itself.
+
+**Fixed-evidence checks, not a new retrieval benchmark.** Both fresh baseline repeats of the original rental question were correct, so the original error was intermittent. An early candidate rejected prices that included billing units. After accepting verbatim spans such as “$16 a night”, a new extraction produced $40 versus $46 and one consistent $6 saving. A separate museum example produced a tie at $48 after accounting for one booking fee. The same inputs now have offline checks in [the calculator tests](test_price_comparison.py) and [endpoint tests](test_answer_delivery.py).
+
+That earlier review used 30 live calls in total (18,134 input and output tokens), including development retries and a set of 12 synthetic questions across three languages. We only regenerated selected answers; unchanged paths reused baseline responses. We replayed the recorded extractions while adjusting validation. In a final two-case probe, both versions got a parking comparison right, but the candidate unnecessarily abstained on conditional first-use fees. Those terms now stay on the general path.
+
+**Pair selection review (2026-12-16).** Four separate synthetic collections, each with 10 Korean, 10 English and 10 Japanese questions, used live embeddings and answer requests, hybrid retrieval and up to five notes. We shared the response for identical provider requests to isolate code changes. The first two candidates each lost a previously correct answer and were rejected. Their evaluation sets became regression cases: we replayed their actual retrieved excerpts and reused responses only for matching requests. Only the last collection was unseen by the final candidate.
+
+| Collection | Strict passes before / after | Python calculations before / after | Answer tokens before / after (input + output) |
+|---|---:|---:|---:|
+| Previous 30, freshly sampled | 26 / 26 | 0 / 4 | 22,664 / 25,146 |
+| First new 30, now regression | 27 / 27 | 0 / 4 | 23,188 / 26,407 |
+| Second new 30, now regression | 24 / 25 | 0 / 5 | 22,231 / 23,020 |
+| Final independent 30 | 27 / 27 | 0 / 2 | 22,880 / 26,704 |
+
+Strict passes require a consistent decision, requested details and supporting citations. The paired comparison lost no passing answers, but four previously correct general answers failed on resampling in **both** arms. The final holdout showed no accuracy gain: two three-way comparisons and one tie still failed. This is an AI-reviewed stress test, not an estimate of accuracy on personal notes.
+
+Of 28 extraction attempts, 15 produced calculated answers. All 15 matched the expected sources, totals and decision. The other 13 used regular generation, including two incorrect candidate selections. Such fallbacks can cost a second call and still make arithmetic errors. Across all four sets, modeled answer token usage rose 11.3%, excluding embeddings and follow-up rewrites. The calculator is not a general price parser; it does not validate ordinary answers.
 
 ## Citation and delivery checks
 
@@ -218,7 +269,9 @@ Only synthetic fixture chunks and questions are sent to the [OpenAI embeddings A
 | Supporting sentence in assembled context | 30 / 30 |
 | Embedding input tokens | 17,170 |
 
-The evaluator retrieves `3 * k` chunks, keeps the highest-scoring hit per file, and takes up to `k` files. These scores were recorded in a previous vector-only run. They do not evaluate Elasticsearch-only retrieval, the deployed hybrid pipeline, or answers from `gpt-6-luna`. The README screenshots are demo fixtures, not evaluation transcripts.
+The evaluator retrieves `3 * k` chunks, keeps the highest-scoring hit per file, and takes up to `k` files. These scores were recorded in a previous vector-only run. They do not evaluate Elasticsearch-only retrieval, the deployed hybrid pipeline, or answers from `gpt-6-luna`.
+
+The [README examples](../frontend/src/demoConversations.ts) replay a separate hybrid search over six fictional notes per language. Each follow-up used the first question and answer as history. The tagged question started a new chat. Repeating the initial request with empty history returned the same answer and sources from Redis without generating another answer. These examples illustrate behavior, not accuracy or typical latency.
 
 ## Limits of the public fixture
 

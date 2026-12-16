@@ -9,6 +9,7 @@ from anyio.from_thread import check_cancelled
 from dotenv import load_dotenv
 from openai import OpenAI
 
+from rag import price_comparison
 from rag.comparison import default_evidence_index, is_comparison
 from rag.context import SentEvidence, render_note, truncate_tokens
 from rag.model_config import CHAT_MODEL
@@ -43,6 +44,13 @@ def _usage(response):
         return None
     return {"prompt_tokens": usage.input_tokens, "completion_tokens": usage.output_tokens,
             "total_tokens": usage.total_tokens}
+
+
+def _answer_usage(extraction, response):
+    usage = _usage(response)
+    if not usage or not extraction:
+        return usage or extraction
+    return {key: value + extraction[key] for key, value in usage.items()}
 
 
 def _request(messages, max_tokens, *, stream=False):
@@ -284,16 +292,30 @@ def _answer_input(query, history, top_k, ignore_token_limit, response_language, 
     return messages, sources
 
 
+def _prepare_answer(query, history, top_k, ignore_token_limit, response_language, model):
+    trace = [] if price_comparison.is_price_question(query) else None
+    messages, sources = _answer_input(query, history, top_k, ignore_token_limit, response_language, model,
+                                      trace=trace)
+    if not sources:
+        return messages, sources, _no_results_message(response_language, query), None
+    if trace:
+        _check_stream_cancelled()
+        result = price_comparison.compare(openai_client, model, messages, trace, sources, query,
+                                          _resolve_response_language(response_language, query))
+        if result:
+            answer, response = result
+            return messages, sources, answer, _usage(response)
+    return messages, sources, None, None
+
+
 def generate_answer_with_rag(query: str, top_k: int = 5, ignore_token_limit: bool = False,
                              model: str = CHAT_MODEL, response_language: str = "auto", *, history=None):
     start = perf_counter()
-    messages, sources = _answer_input(query, history, top_k, ignore_token_limit, response_language, model)
-    usage = None
-    if sources:
+    messages, sources, answer, usage = _prepare_answer(
+        query, history, top_k, ignore_token_limit, response_language, model)
+    if answer is None:
         response = _request(messages, ANSWER_MAX_TOKENS)
-        answer, usage = _response_text(response), _usage(response)
-    else:
-        answer = _no_results_message(response_language, query)
+        answer, usage = _response_text(response), _answer_usage(usage, response)
     return {"answer": answer, "sources": sources, "query": query, "usage": usage,
             "elapsed_time": perf_counter() - start, "response_language": response_language}
 
@@ -310,10 +332,9 @@ def generate_answer_stream(query: str, top_k: int = 5, ignore_token_limit: bool 
     """Yield deltas and the provider's final text for the HTTP adapter to compare."""
     started = perf_counter()
     _check_stream_cancelled()
-    messages, sources = _answer_input(query, history, top_k, ignore_token_limit, response_language, model)
-    usage = None
-    if not sources:
-        answer = _no_results_message(response_language, query)
+    messages, sources, answer, usage = _prepare_answer(
+        query, history, top_k, ignore_token_limit, response_language, model)
+    if answer is not None:
         yield {"type": "token", "content": answer}
     else:
         _check_stream_cancelled()
@@ -327,7 +348,7 @@ def generate_answer_stream(query: str, top_k: int = 5, ignore_token_limit: bool 
                     raise RuntimeError("Luna stream failed or returned an incomplete answer")
                 elif event.type == "response.completed":
                     answer = _response_text(event.response)
-                    usage = _usage(event.response)
+                    usage = _answer_usage(usage, event.response)
                     break
             else:
                 raise RuntimeError("Luna stream ended before completion")

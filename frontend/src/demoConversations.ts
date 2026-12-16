@@ -1,218 +1,210 @@
 import type { Language, Message, ResponseLanguage, Source, TokenUsage } from './types';
 
-// Only sample passages are localized. Live search always returns the note's original words.
-type Sample = Omit<Source, 'section' | 'text'> & Record<Language, [section: string, text: string]>;
-
-const samples = {
-  architecture: {
-    filename: '01_Architecture.md', score: 0.94, tags: ['DemoRAG', 'Architecture'],
-    ko: ['다국어 답변 생성', 'Redis에 답변이 없으면 관련 노트를 검색하고, 찾은 내용을 바탕으로 요청한 언어로 답변을 생성한다.'],
-    en: ['Multilingual answers', 'On a Redis cache miss, the app retrieves matching notes and generates a new answer in the requested language.'],
-    ja: ['多言語での回答生成', 'Redis に回答がない場合は関連するノートを検索し、その内容をもとに指定された言語で回答を生成する。'],
-  },
-  cache: {
-    filename: '02_Sync_Cache_Search.md', score: 0.91, tags: ['DemoRAG', 'Cache'],
-    ko: ['캐시 키 구성', '정규화한 질문, 참조 노트 수, 모델, 응답 언어를 캐시 키에 포함한다. 같은 질문이라도 응답 언어가 다르면 별도로 저장한다.'],
-    en: ['Cache key design', 'The key includes the normalized query, source count, model and answer language. Answers in different languages are stored separately.'],
-    ja: ['キャッシュキーの構成', '正規化した質問文、参照するノートの数、モデル、回答言語をキーに含める。同じ質問でも回答言語が異なれば別々に保存する。'],
-  },
-  scope: {
-    filename: '00_Demo_Index.md', score: 0.97, tags: ['DemoRAG', 'Index'],
-    ko: ['태그로 검색 범위 좁히기', '질문에 #DemoRAG 태그를 붙이면 Elasticsearch가 이 태그가 있는 노트만 검색 대상으로 고른다.'],
-    en: ['Filtering by tag', 'When a question includes #DemoRAG, Elasticsearch selects only notes that carry that tag.'],
-    ja: ['タグによる絞り込み', '質問に #DemoRAG を付けると、Elasticsearch はこのタグが付いたノートだけを検索対象にする。'],
-  },
-  search: {
-    filename: '02_Sync_Cache_Search.md', score: 0.93, tags: ['DemoRAG', 'Search'],
-    ko: ['태그 검색과 의미 검색', '하이브리드 검색에서는 태그로 추린 노트 안에서 Qdrant가 질문과 의미가 가까운 구절을 찾는다. 표현이 달라도 검색할 수 있다.'],
-    en: ['Semantic search within a tag', 'In hybrid mode, Qdrant ranks passages in the filtered notes by similarity in meaning, even when the wording differs.'],
-    ja: ['タグと意味検索', 'ハイブリッド検索では、タグで絞り込んだノートの中から、Qdrant が表現の違いを問わず質問に意味の近い箇所を探す。'],
-  },
-  followup: {
-    filename: '03_Followup_and_Quality.md', score: 0.95, tags: ['DemoRAG', 'Followup'],
-    ko: ['후속 질문 처리', '앞 대화를 알아야 이해할 수 있는 질문은 최근 대화를 참고해 그 자체로 뜻이 통하는 검색문으로 바꾼다.'],
-    en: ['Follow-up questions', 'The app uses recent conversation context to rewrite ambiguous follow-up questions as standalone search queries.'],
-    ja: ['追加の質問への対応', '前のやり取りがないと意味が通じない質問は、直近の会話をもとに、単独でも意味が通じる検索文に書き直す。'],
-  },
-  history: {
-    filename: '02_Sync_Cache_Search.md', score: 0.9, tags: ['DemoRAG', 'Cache'],
-    ko: ['대화별 캐시 구분', '이전 대화에 의존하는 질문에만 대화 이력의 해시값을 캐시 키에 추가한다.'],
-    en: ['Conversation-specific cache entries', 'A hash of the chat history is added to the cache key only when the question depends on that history.'],
-    ja: ['会話ごとのキャッシュ', '直前の会話に依存する質問に限り、会話履歴のハッシュ値をキャッシュキーに追加する。'],
-  },
-} satisfies Record<string, Sample>;
-
-function source(name: keyof typeof samples, language: Language): Source {
-  const sample = samples[name];
-  const [section, text] = sample[language];
-  const { filename, tags, score } = sample;
-  return { filename, tags, score, section, text };
-}
-
-const USAGE: TokenUsage = {
-  prompt_tokens: 1248,
-  completion_tokens: 284,
-  total_tokens: 1532,
+// Recorded hybrid searches over six fictional notes per language. Keep the
+// original result order: the model's citation numbers refer to these positions.
+type Turn = {
+  query: string;
+  answer: string;
+  sources: Source[];
+  usage: TokenUsage;
+  elapsedTime: number;
 };
 
-const ANSWERS: Record<Exclude<ResponseLanguage, 'auto'>, { query: string; answer: string }> = {
-  ko: {
-    query: '#DemoRAG 같은 질문을 영어로 다시 물어보면 한국어 답변이 나와?',
-    answer: `응답 언어를 **영어로 바꾸면** 한국어로 저장한 답변을 그대로 쓰지 않아요. Redis에서 이전 답변을 찾을 때 질문뿐 아니라 응답 언어도 함께 확인하거든요. [노트 2]
+type Example = {
+  answer: Turn;
+  followup: Turn;
+  tag: Turn;
+  cachedTime: number;
+};
 
-저장된 영어 답변이 없으면 노트를 다시 검색해 영어로 답변을 만들어요. [노트 1]`,
+const notes = {
+  koSchedule: {
+    filename: '회의실 예약 앱 출시 일정.md', section: '확정 일정', tags: ['회의록'],
+    text: '## 확정 일정\n\n6월 10일로 잡았던 회의실 예약 앱 출시를 일주일 미뤘다. 새 출시 일정은 6월 17일 오전 10시로 확정했다.\n\n운영팀에서 지난주에 보낸 안내 메일을 정정하고 사내 공지에도 새 일정을 반영하기로 했다.',
   },
-  en: {
-    query: '#DemoRAG If I switch the answer language to English, will I get the cached Korean answer?',
-    answer: `No. The **answer language** is part of the Redis cache key. The same question with English selected looks up a different entry from the one saved in Korean. [Note 2]
+  koDelay: {
+    filename: '출시 연기 사유.md', section: '중복 예약 문제', tags: ['회의록'],
+    text: '## 중복 예약 문제\n\n통신이 느릴 때 예약 버튼을 연달아 누르면 같은 시간에 같은 회의실이 두 번 예약된다.\n수정 후 다시 테스트할 시간이 필요해서 출시를 일주일 미루기로 했다.',
+  },
+  koChecklist: {
+    filename: '출시 전 점검.md', section: '예약과 취소', tags: ['회의록'],
+    text: '## 예약과 취소\n\n- 예약 버튼을 연달아 눌러도 예약이 한 건만 생기는지 확인한다.\n- 예약을 취소하면 해당 시간이 캘린더에 다시 빈 시간으로 표시되는지 확인한다.',
+  },
+  jaSchedule: {
+    filename: '会議室予約アプリの公開日.md', section: '決定事項', tags: ['議事録'],
+    text: '## 決定事項\n\n6月10日に予定していた会議室予約アプリのリリースを1週間延期し、6月17日午前10時に決定した。\n\n運用チームが先週の案内メールを訂正し、社内のお知らせも更新する。',
+  },
+  jaDelay: {
+    filename: '公開日を変更した理由.md', section: '予約の重複', tags: ['議事録'],
+    text: '## 予約の重複\n\n通信が遅いときに予約ボタンを続けて押すと、同じ会議室に同じ時間帯の予約が2件入ってしまう。\n修正後の再テストに時間が必要なので、リリースを1週間延期することにした。',
+  },
+  jaChecklist: {
+    filename: 'リリース前の確認事項.md', section: '予約とキャンセル', tags: ['議事録'],
+    text: '## 予約とキャンセル\n\n- 予約ボタンを続けて押しても、予約が1件しか登録されないことを確認する。\n- 予約を取り消した後に、その時間帯がカレンダーで空きに戻ることを確認する。',
+  },
+  jaDraft: {
+    filename: '企画メモ.md', section: '6月1日時点の案', tags: ['企画'],
+    text: '## 6月1日時点の案\n\nリリースの候補日は6月10日。正式な日程は来週決める。トップ画面には今すぐ使える会議室と空き時間を表示する。',
+  },
+  enSchedule: {
+    filename: 'Room booking launch.md', section: 'New launch date', tags: ['Meetings'],
+    text: '## New launch date\n\nWe moved the launch of the room booking app back one week, from June 10 to June 17 at 10 a.m.\n\nThe operations team will send a correction to last week’s email and update the staff announcement.',
+  },
+  enDelay: {
+    filename: 'Launch delay.md', section: 'Duplicate bookings', tags: ['Meetings'],
+    text: '## Duplicate bookings\n\nOn a slow connection, tapping the Book button twice creates two bookings for the same room and time slot.\nWe delayed the launch by one week to give the team time to retest the fix.',
+  },
+  enChecklist: {
+    filename: 'Release checklist.md', section: 'Bookings and cancellations', tags: ['Meetings'],
+    text: '## Bookings and cancellations\n\n- Tap the Book button twice in quick succession and check that only one booking is created.\n- Cancel a booking and check that the time slot shows up as available again on the calendar.',
+  },
+  enDraft: {
+    filename: 'Planning notes.md', section: 'June 1 proposal', tags: ['Planning'],
+    text: '## June 1 proposal\n\nJune 10 is a possible launch date. We’ll settle on a date next week. The home screen should list available rooms and time slots.',
+  },
+} satisfies Record<string, Omit<Source, 'score'>>;
 
-If there’s no English entry, the app searches your notes and generates a new answer in English. [Note 1]`,
+const examples: Record<Language, Example> = {
+  ko: {
+    cachedTime: 0.0012447999906726182,
+    answer: {
+      query: '회의실 예약 앱, 결국 언제 출시하기로 했지?',
+      answer: '회의실 예약 앱은 6월 17일 오전 10시에 출시하기로 확정했어. [노트 1]',
+      sources: [
+        { ...notes.koSchedule, score: 0.563762230579826 },
+        { ...notes.koChecklist, score: 0.5024393740514348 },
+        { ...notes.koDelay, score: 0.4760111451131615 },
+      ],
+      usage: { prompt_tokens: 629, completion_tokens: 33, total_tokens: 662 },
+      elapsedTime: 1.4383685000357218,
+    },
+    followup: {
+      query: '근데 왜 미뤘더라?',
+      answer: '통신이 느릴 때 예약 버튼을 연달아 누르면 같은 회의실이 같은 시간에 두 번 예약되는 문제가 있었어. 수정한 뒤 다시 테스트할 시간이 필요해서 출시를 일주일 미뤘어. [노트 2]',
+      sources: [
+        { ...notes.koSchedule, score: 0.6156055647540167 },
+        { ...notes.koDelay, score: 0.5032706813483248 },
+        { ...notes.koChecklist, score: 0.4964327934516917 },
+      ],
+      usage: { prompt_tokens: 695, completion_tokens: 59, total_tokens: 754 },
+      elapsedTime: 2.983029399998486,
+    },
+    tag: {
+      query: '#회의록 출시 전에 예약 기능은 뭘 테스트하기로 했지?',
+      answer: '출시 전에 예약 버튼을 연달아 눌러도 예약이 한 건만 생성되는지, 예약을 취소하면 해당 시간이 캘린더에 빈 시간으로 다시 표시되는지 테스트하기로 했습니다. [노트 1]',
+      sources: [
+        { ...notes.koChecklist, score: 0.6091058402991019 },
+        { ...notes.koDelay, score: 0.4961432059093335 },
+        { ...notes.koSchedule, score: 0.430816411742881 },
+      ],
+      usage: { prompt_tokens: 632, completion_tokens: 57, total_tokens: 689 },
+      elapsedTime: 1.2427352999802679,
+    },
   },
   ja: {
-    query: '#DemoRAG 回答言語を英語に変えても、前に保存された韓国語の回答が出てくる？',
-    answer: `英語に切り替えると、韓国語で保存した回答は使われません。Redis で回答を探すときに、質問文と一緒に**回答言語**も照合するためです。[ノート 2]
-
-英語の回答が保存されていなければ、ノートをもう一度検索して英語で回答を作ります。[ノート 1]`,
-  },
-};
-
-const TAG_ANSWERS: Record<Exclude<ResponseLanguage, 'auto'>, { query: string; answer: string }> = {
-  ko: {
-    query: '#DemoRAG 태그를 붙이면 검색 범위가 어떻게 달라져?',
-    answer: `먼저 **Elasticsearch**가 #DemoRAG 태그가 붙은 노트만 골라요. 질문과 같은 단어가 있어도 이 태그가 없는 노트는 검색 대상에서 빠져요. [노트 1]
-
-하이브리드 검색에서는 **Qdrant**가 이 노트 안에서 질문과 의미가 가까운 구절을 찾아요. 예를 들어 ‘검색 순서’라고 물어도 ‘처리 흐름’이라고 적힌 문단을 찾을 수 있어요. [노트 2]`,
-  },
-  en: {
-    query: '#DemoRAG How does a tag change which notes are searched?',
-    answer: `First, **Elasticsearch** selects only the notes tagged #DemoRAG. An untagged note is left out even if it contains the exact words you typed. [Note 1]
-
-In hybrid mode, **Qdrant** then looks for passages with a similar meaning within those notes. A question about “search steps” could match a paragraph titled “retrieval flow.” [Note 2]`,
-  },
-  ja: {
-    query: '#DemoRAG タグを付けると検索範囲はどう変わる？',
-    answer: `まず **Elasticsearch** が #DemoRAG のタグが付いたノートだけを選びます。質問と同じ言葉が書いてあっても、このタグがなければ検索対象にはなりません。[ノート 1]
-
-ハイブリッド検索では、次に **Qdrant** がその範囲で質問に意味の近い箇所を探します。たとえば「検索の手順」と聞くと、「処理の流れ」と書いた段落も候補になります。[ノート 2]`,
-  },
-};
-
-const FOLLOWUP_ANSWERS: Record<Exclude<ResponseLanguage, 'auto'>, {
-  firstQuery: string;
-  firstAnswer: string;
-  followupQuery: string;
-  followupAnswer: string;
-}> = {
-  ko: {
-    firstQuery: '#DemoRAG 같은 질문인지 어떻게 판단해?',
-    firstAnswer: '저장된 답변을 다시 쓰려면 질문의 표기를 정리한 뒤, 참조할 노트 수와 모델, 응답 언어까지 비교해요. [노트 1]',
-    followupQuery: '그럼 “그건 왜 그래?”처럼 앞 질문이 필요한 경우는?',
-    followupAnswer: '“그건”이 가리키는 대상을 알 수 있도록 앞선 대화를 참고해 검색할 질문을 다시 만들어요. [노트 1] 같은 문장이라도 앞 대화가 다르면 이전 답변을 잘못 가져오지 않도록 대화 내용도 구분해요. [노트 2]',
+    cachedTime: 0.0011582000297494233,
+    answer: {
+      query: '会議室予約アプリのリリース、結局いつになった？',
+      answer: '6月17日午前10時に決まりました。[ノート1]',
+      sources: [
+        { ...notes.jaSchedule, score: 0.6586889535446943 },
+        { ...notes.jaChecklist, score: 0.4858681764222715 },
+        { ...notes.jaDraft, score: 0.5512110107315181 },
+      ],
+      usage: { prompt_tokens: 641, completion_tokens: 21, total_tokens: 662 },
+      elapsedTime: 1.0481071000103839,
+    },
+    followup: {
+      query: 'なんで延期になったんだっけ？',
+      answer: '通信が遅いときに予約ボタンを続けて押すと、同じ会議室の同じ時間帯に予約が2件入る問題があり、修正後の再テストに時間が必要だったため、1週間延期になりました。[ノート2]',
+      sources: [
+        { ...notes.jaSchedule, score: 0.7159635483101743 },
+        { ...notes.jaDelay, score: 0.6153867354975829 },
+        { ...notes.jaChecklist, score: 0.5240829315375932 },
+      ],
+      usage: { prompt_tokens: 702, completion_tokens: 68, total_tokens: 770 },
+      elapsedTime: 4.640647199994419,
+    },
+    tag: {
+      query: '#議事録 リリース前に予約機能のどこをテストするんだっけ？',
+      answer: 'リリース前には、予約ボタンを続けて押しても予約が1件だけ登録されることと、予約を取り消した後にその時間帯がカレンダーで空きに戻ることを確認します。[ノート 1]',
+      sources: [
+        { ...notes.jaChecklist, score: 0.6086719598686436 },
+        { ...notes.jaDelay, score: 0.5299496676927711 },
+        { ...notes.jaSchedule, score: 0.46962148513586754 },
+      ],
+      usage: { prompt_tokens: 671, completion_tokens: 61, total_tokens: 732 },
+      elapsedTime: 1.1859764999826439,
+    },
   },
   en: {
-    firstQuery: '#DemoRAG What has to match to reuse an answer?',
-    firstAnswer: 'The app checks the normalized question, the number of sources requested, the model and the answer language. [Note 1]',
-    followupQuery: 'What about a follow-up like “Why is that?”',
-    followupAnswer: 'The app uses the conversation to work out what “that” refers to and rewrites the question for search. [Note 1] It also distinguishes between conversations when looking up the answer, so identical wording in two different discussions need not return the same result. [Note 2]',
-  },
-  ja: {
-    firstQuery: '#DemoRAG 保存した回答をもう一度使う条件は？',
-    firstAnswer: '質問文の表記を整えたうえで、参照するノートの数、モデル、回答言語も一致するか確認します。[ノート 1]',
-    followupQuery: '「それはなぜ？」のように、前の質問が必要なときは？',
-    followupAnswer: '「それ」が何を指すのか、直前のやり取りをもとに検索用の質問を書き直します。[ノート 1] 保存した回答を探すときも会話の内容を区別するので、別の話題で聞いた「それはなぜ？」への回答は使われません。[ノート 2]',
+    cachedTime: 0.001255400013178587,
+    answer: {
+      query: 'When is the room booking app going live?',
+      answer: 'The room booking app is going live on June 17 at 10 a.m. [노트 1]',
+      sources: [
+        { ...notes.enSchedule, score: 0.6191615254326213 },
+        { ...notes.enDraft, score: 0.5513863040836451 },
+        { ...notes.enDelay, score: 0.5029485493596305 },
+      ],
+      usage: { prompt_tokens: 552, completion_tokens: 27, total_tokens: 579 },
+      elapsedTime: 0.9951548000099137,
+    },
+    followup: {
+      query: 'Why was it pushed back?',
+      answer: 'On a slow connection, tapping the Book button twice created duplicate bookings for the same room and time slot. The launch was delayed by one week so the team could retest the fix. [노트 2]',
+      sources: [
+        { ...notes.enSchedule, score: 0.6673304278442667 },
+        { ...notes.enDelay, score: 0.5869913094277175 },
+        { ...notes.enDraft, score: 0.5216318990164883 },
+      ],
+      usage: { prompt_tokens: 610, completion_tokens: 47, total_tokens: 657 },
+      elapsedTime: 1.718843700014986,
+    },
+    tag: {
+      query: '#Meetings What do we need to test before the booking app goes live?',
+      answer: 'Before the booking app goes live, test that tapping the **Book** button twice in quick succession creates only one booking, including on a slow connection. [노트 1] [노트 3] Also test that cancelling a booking makes its time slot available again on the calendar. [노트 1]',
+      sources: [
+        { ...notes.enChecklist, score: 0.5178634514127602 },
+        { ...notes.enSchedule, score: 0.45492476030058104 },
+        { ...notes.enDelay, score: 0.4542727835811857 },
+      ],
+      usage: { prompt_tokens: 569, completion_tokens: 68, total_tokens: 637 },
+      elapsedTime: 1.1814685999997891,
+    },
   },
 };
-
-function makeAnswerConversation(language: Exclude<ResponseLanguage, 'auto'>, cached = false): Message[] {
-  const item = ANSWERS[language];
-  return [
-    {
-      id: `demo-${language}-user`,
-      role: 'user',
-      content: item.query,
-    },
-    {
-      id: `demo-${language}-assistant`,
-      role: 'assistant',
-      content: item.answer,
-      sources: [source('architecture', language), source('cache', language)],
-      usage: cached ? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } : USAGE,
-      elapsedTime: cached ? 0.014 : 2.38,
-      cached,
-      responseLanguage: language,
-      streaming: false,
-    },
-  ];
-}
-
-function makeTagConversation(language: Exclude<ResponseLanguage, 'auto'>): Message[] {
-  const item = TAG_ANSWERS[language];
-  return [
-    {
-      id: `demo-${language}-tag-user`,
-      role: 'user',
-      content: item.query,
-    },
-    {
-      id: `demo-${language}-tag-assistant`,
-      role: 'assistant',
-      content: item.answer,
-      sources: [source('scope', language), source('search', language)],
-      usage: { prompt_tokens: 982, completion_tokens: 246, total_tokens: 1228 },
-      elapsedTime: 1.86,
-      cached: false,
-      responseLanguage: language,
-      streaming: false,
-    },
-  ];
-}
-
-function makeFollowupConversation(language: Exclude<ResponseLanguage, 'auto'>): Message[] {
-  const item = FOLLOWUP_ANSWERS[language];
-  return [
-    {
-      id: `demo-${language}-followup-first-user`,
-      role: 'user',
-      content: item.firstQuery,
-    },
-    {
-      id: `demo-${language}-followup-first-assistant`,
-      role: 'assistant',
-      content: item.firstAnswer,
-      sources: [source('cache', language)],
-      usage: { prompt_tokens: 894, completion_tokens: 128, total_tokens: 1022 },
-      elapsedTime: 1.74,
-      cached: false,
-      responseLanguage: language,
-      streaming: false,
-    },
-    {
-      id: `demo-${language}-followup-second-user`,
-      role: 'user',
-      content: item.followupQuery,
-    },
-    {
-      id: `demo-${language}-followup-second-assistant`,
-      role: 'assistant',
-      content: item.followupAnswer,
-      sources: [source('followup', language), source('history', language)],
-      usage: { prompt_tokens: 1326, completion_tokens: 218, total_tokens: 1544 },
-      elapsedTime: 2.12,
-      cached: false,
-      responseLanguage: language,
-      streaming: false,
-    },
-  ];
-}
 
 export function getDemoConversation(mode: string | null, language: ResponseLanguage): Message[] | null {
-  if (!mode) return null;
-  const fixedLanguage = language === 'auto' ? 'en' : language;
+  const lang = language === 'auto' ? 'en' : language;
+  const example = examples[lang];
 
-  if (mode === 'answer') return makeAnswerConversation(fixedLanguage);
-  if (mode === 'tag') return makeTagConversation(fixedLanguage);
-  if (mode === 'followup') return makeFollowupConversation(fixedLanguage);
-  if (mode === 'cache') return makeAnswerConversation(fixedLanguage, true);
+  function messages(key: 'answer' | 'followup' | 'tag'): Message[] {
+    const turn = example[key];
+    const cached = mode === 'cache';
+    const id = `demo-${lang}-${key}`;
+    return [
+      { id: `${id}-user`, role: 'user', content: turn.query },
+      {
+        id: `${id}-assistant`,
+        role: 'assistant',
+        content: turn.answer,
+        sources: turn.sources,
+        usage: cached ? { prompt_tokens: 0, completion_tokens: 0, total_tokens: 0 } : turn.usage,
+        elapsedTime: cached ? example.cachedTime : turn.elapsedTime,
+        cached,
+        model: 'gpt-6-luna',
+        responseLanguage: lang,
+        streaming: false,
+      },
+    ];
+  }
 
-  return null;
+  switch (mode) {
+    case 'answer':
+    case 'cache': return messages('answer');
+    case 'tag': return messages('tag');
+    case 'followup': return [...messages('answer'), ...messages('followup')];
+    default: return null;
+  }
 }

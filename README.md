@@ -1,6 +1,6 @@
 # Obsidian RAG Chat
 
-Ask a question in English, Korean or Japanese and check the answer against your Obsidian notes. The app runs on your machine, searches Markdown files and streams answers with numbered sources. It uses OpenAI for generation, even in keyword mode.
+Ask questions about your Obsidian notes in English, Korean or Japanese. Select a citation to read the original passage alongside the answer. The app runs on your computer and uses OpenAI to generate answers in both keyword and hybrid search modes.
 
 [English](README.md) | [한국어](README_KO.md) | [日本語](README_日本語.md)
 
@@ -9,61 +9,126 @@ Ask a question in English, Korean or Japanese and check the answer against your 
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
 [![CI](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml)
 
+[Quick start](#quick-start) · [Usage](#usage) · [Architecture](#architecture) · [Verification](#verification)
+
 ## Demo
 
-The screenshots use public synthetic notes and scripted hybrid search, follow-up, and cache-hit examples. The displayed answers, timing, and usage are illustrative, not live model outputs or performance measurements.
+The meeting notes mention both June 10 and June 17. Which date should go in the launch announcement? Select `[1]` in the answer to read the passage confirming the change without leaving the chat.
 
-Select a citation such as `[1]` to read the passage behind it. The demo includes sample headings and excerpts in all three languages. In a live search, the answer follows your language setting, but the headings and excerpts stay in the original language so you can check them against your notes.
+![The room booking app launches on June 17 at 10 a.m. The expanded note shows the original June 10 plan.](assets/screenshots/demo-en-answer.png)
 
-![English answer demo](assets/screenshots/demo-en-answer.png)
+Each language uses six fictional notes. The demo replays real hybrid search results and model answers, including the original excerpts and a verified Redis cache hit. Times and token counts come from individual requests, not a benchmark.
 
 <details>
-<summary>Start screen, tag filter, follow-up and cache hit</summary>
+<summary>Follow-up, tag filter, cached answer and start screen</summary>
 
-### Start Screen
+### Why was it pushed back?
 
-![English demo start](assets/screenshots/demo-en.png)
+![The follow-up uses the previous question to find the duplicate booking issue and the need to retest.](assets/screenshots/demo-en-followup.png)
 
-### Tag-Filtered Answer
+### What needs testing before launch?
 
-![English tag-filtered answer demo](assets/screenshots/demo-en-tag.png)
+![A question filtered by #Meetings shows the checks for duplicate bookings and cancellations.](assets/screenshots/demo-en-tag.png)
 
-### Follow-Up Answer
+### The same question in a new chat
 
-![English follow-up answer demo](assets/screenshots/demo-en-followup.png)
+With the same settings, Redis returned the original answer and sources without another model call.
 
-### Cache Hit
+![The launch date is unchanged and the response is marked Cached.](assets/screenshots/demo-en-cache.png)
 
-![English cache demo](assets/screenshots/demo-en-cache.png)
+### Start screen
 
-Open `http://127.0.0.1:3000?lang=en` for the start screen. Add `&demo=answer`, `&demo=tag`, `&demo=followup`, or `&demo=cache` to load the corresponding sample conversation. These links prefill the chat. Sending a new message uses your configured backend and may include the sample conversation.
+![English start screen with a question about the last meeting.](assets/screenshots/demo-en.png)
+
+Open `http://127.0.0.1:3000?lang=en` after starting the app. Append `&demo=answer`, `&demo=followup`, `&demo=tag` or `&demo=cache` to replay an example. Sending a new question uses your configured backend and may include the sample conversation.
 
 </details>
 
-## What improved?
+## Quick Start
 
-A correct search hit is only useful if the model sees it and attributes it to the right note. On a public fixture with **30 known passages**, keeping the matched text first preserved the supporting sentence in **30/30** cases, up from **10/30** when only the beginning of a note was supplied. This checks context assembly, not answer accuracy.
+You'll need Docker Compose and an OpenAI API key with access to `gpt-6-luna`. For a fresh installation, you can start with just the [sample note](#usage).
 
-**Comparing settings.** Even when both values reached the model, it sometimes reported one as missing. Pairing each value with its source and revising the comparison instructions helped on the same development questions. Passing required a correct answer backed by the cited excerpts.
+```bash
+git clone https://github.com/wonhongChang/ObsidianRagChat.git
+cd ObsidianRagChat
+```
 
-| Tagged comparison test | Before | After |
-|---|---:|---:|
-| Similar settings across environments (6 comparisons × 3 languages) | 5/18 | 18/18 |
-| Answer and citation checks with candidates 5 and 6 fixed (no index search) | 6/9 | 9/9 |
+Create a local `.env` from [the example](.env.example). Supply an absolute path to a vault you are authorized to index.
 
-The 36 general questions were a control. The inputs did not change, so the original answers (35 passes) were reused. [Comparison method and costs](tests/EVALUATION.md#paired-answer-review)
+```bash
+# Required for answers and follow-up rewriting
+OPENAI_API_KEY=
+OBSIDIAN_VAULT_PATH=/path/to/your/obsidian/vault
 
-**Keeping important details.** A follow-up about a release delay omitted “when the connection was slow.” We now give extra instructions for questions about causes, conditions and appearance. In three trials per known failure, the answer kept the network condition **2/3 → 3/3** times and described a diagonal grid precisely **0/3 → 3/3** times.
+# Optional: leave blank for Elasticsearch-only search
+OPENAI_EMBEDDING_API_KEY=
+# To explicitly reuse the same key if it permits embeddings, replace the line above with:
+# OPENAI_EMBEDDING_API_KEY=${OPENAI_API_KEY}
+QDRANT_URL=
+QDRANT_API_KEY=
+```
 
-With new synthetic excerpts, strict passes went from **9/12 to 10/12** on mixed questions and **4/6 to 5/6** on a later visual check. Only seven prompts changed. Both versions dropped “paying” from “per paying adult.” These small checks isolate answer generation, not search accuracy. [Scoring, limitations and token counts](tests/EVALUATION.md#answer-fidelity)
+The app uses `OPENAI_API_KEY` for answers and follow-up rewriting. It never silently reuses that key for embeddings. To enable hybrid search, configure Qdrant and set `OPENAI_EMBEDDING_API_KEY` explicitly.
 
-**A change we did not ship.** We tried tailoring translation instructions to the language of the first excerpt. The candidate passed all 18 familiar questions (13 with the current prompt in a fresh run), but fell from **19/24 to 17/24** on new questions. It even turned “mill” into a watermill without evidence. We kept the current prompt. [What failed on unseen notes](tests/EVALUATION.md#unseen-questions)
+**Data sharing and costs**
+
+Start with a vault containing only notes you are authorized to share with the configured services. For an uncached answer, OpenAI receives the question and selected note excerpts, including filenames and tags. Follow-ups can send conversation history both for rewriting and for answering. These calls can incur charges even in keyword mode. Hybrid mode also sends filenames, passages and search queries for embedding and stores vectors and note content in the configured Qdrant instance.
+
+If local matching does not settle a folder comparison, the two phrases extracted from the question may be sent to OpenAI in one additional paid embedding request, followed by one batched Qdrant lookup. No note text is added to that embedding request.
+
+```bash
+docker compose up -d --build
+
+# Check the app and retrieval mode
+curl http://127.0.0.1:3000/health
+```
+
+The `retrieval_mode` field in `/health` shows `lexical` (keyword) or `hybrid`. Check the [indexed note count](http://127.0.0.1:3000/api/notes/count), then [open the chat](http://127.0.0.1:3000).
+
+Compose publishes the UI and API proxy at `127.0.0.1:3000`, Elasticsearch at `127.0.0.1:9201`, and Redis at `127.0.0.1:6379`. Containers use `elasticsearch:9200` and `redis:6379`. Existing deployments must recreate services for new port bindings to take effect; back up persistent data before a database upgrade. Loopback is not authentication: do not expose these ports through a tunnel, public proxy, or LAN binding without authentication and per-vault access controls.
+
+## Usage
+
+Create `Launch meeting.md` in your vault with the following text. If the app is already running, wait for the next sync.
+
+```markdown
+#Meetings
+
+We moved the room booking app launch from June 10 to June 17 at 10 a.m.
+On a slow connection, tapping the booking button twice created duplicate reservations.
+We postponed the launch by a week to retest the fix.
+```
+
+Start a **New chat** and ask these questions one at a time:
+
+```text
+#Meetings When is the room booking app launch now?
+Why did we move it? #Meetings
+```
+
+Check the citation for **June 17 at 10 a.m.** The follow-up uses the conversation to identify the launch without repeating the app's name.
+
+Put tags at the top of the note, before the first blank line or Markdown heading. A tag at the start of a question begins a new topic. Repeat the tag at the end of a follow-up to keep the same filter and refer back to the conversation. If you include multiple tags, a note can match any of them.
+
+Redis reuses answers when the question, relevant history and settings match. If a sync invalidates the cache while an answer is being generated, later requests won't reuse that answer.
+
+If an answer stream breaks, the app discards the partial reply and excludes that exchange from the next question. The server checks that the final answer matches the streamed text before caching it. This detects delivery errors, not incorrect claims.
+
+### Multilingual Answers
+
+Vault Markdown is indexed as UTF-8 text. In hybrid mode, all languages share the same embedding model. `response_language` controls generation, not retrieval, and is included in the Redis cache key so answers in different languages do not collide.
+
+With `auto`, the app checks the latest question, excluding hashtags, even when no notes match. If the language is unclear (for example, only digits or kanji), the empty-result message defaults to Korean. An explicit language takes priority.
 
 ## Architecture
 
 ![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
 
-The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index, builds a numbered set of excerpts and streams the answer. The note limit counts files, not passages.
+[Open the full-size diagram](assets/architecture/obsidian_rag_architecture_enterprise.svg)
+
+The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index and numbers the matching excerpts. The note limit counts files, not passages.
+
+Most answers appear as the model writes them. For [simple price comparisons](tests/EVALUATION.md#price-comparisons), the app checks the sources, quantities, rates and one-time fees. Python then calculates the difference between two quotes or sorts three or more by total cost. If verification is inconclusive, the app may make a second model request for a regular answer using the full context.
 
 | Search path | Which notes compete? |
 |---|---|
@@ -109,68 +174,6 @@ When the five primary matches miss a function's defaults, a table row or a param
 | Embedding | text-embedding-3-small (1536 dimensions, filename prefix included) |
 | Runtime | Docker + Docker Compose |
 
-## Quick Start
-
-```bash
-git clone https://github.com/wonhongChang/ObsidianRagChat.git
-cd ObsidianRagChat
-```
-
-Create a local `.env` from [the example](.env.example). Supply an absolute path to a vault you are authorized to index.
-
-```bash
-# Required for answers and follow-up rewriting
-OPENAI_API_KEY=
-OBSIDIAN_VAULT_PATH=/path/to/your/obsidian/vault
-
-# Optional: leave blank for Elasticsearch-only search
-OPENAI_EMBEDDING_API_KEY=
-# To explicitly reuse the same key if it permits embeddings, replace the line above with:
-# OPENAI_EMBEDDING_API_KEY=${OPENAI_API_KEY}
-QDRANT_URL=
-QDRANT_API_KEY=
-```
-
-The app uses `OPENAI_API_KEY` for answers and follow-up rewriting. It never silently reuses that key for embeddings. To enable hybrid search, configure Qdrant and set `OPENAI_EMBEDDING_API_KEY` explicitly.
-
-**Data sharing and costs**
-
-Start with a vault containing only notes you are authorized to share with the configured services. For an uncached answer, OpenAI receives the question and selected note excerpts, including filenames and tags. Follow-ups can send conversation history both for rewriting and for answering. These calls can incur charges even in keyword mode. Hybrid mode also sends filenames, passages and search queries for embedding and stores vectors and note content in the configured Qdrant instance.
-
-If local matching does not settle a folder comparison, the two phrases extracted from the question may be sent to OpenAI in one additional paid embedding request, followed by one batched Qdrant lookup. No note text is added to that embedding request.
-
-```bash
-docker compose up -d --build
-
-# Check the app and retrieval mode
-curl http://127.0.0.1:3000/health
-```
-
-[http://127.0.0.1:3000](http://127.0.0.1:3000)
-
-Compose publishes the UI and API proxy at `127.0.0.1:3000`, Elasticsearch at `127.0.0.1:9201`, and Redis at `127.0.0.1:6379`. Containers use `elasticsearch:9200` and `redis:6379`. Existing deployments must recreate services for new port bindings to take effect; back up persistent data before a database upgrade. Loopback is not authentication: do not expose these ports through a tunnel, public proxy, or LAN binding without authentication and per-vault access controls.
-
-## Usage
-
-Put `#DemoRAG #Ops` at the top of a note, before the first blank line or Markdown heading. Multiple tags match **any** of them. Try this conversation with a tagged note describing your cache:
-
-```text
-#DemoRAG Explain how the answer cache works.
-And how long does it last? #DemoRAG
-```
-
-A leading tag starts a new question. For the follow-up above, the tag at the end keeps the same filter while the app uses the current conversation to clarify “it”. The filter always comes from the current question. Repeating a follow-up in another chat does not make it a standalone question.
-
-Redis reuses answers when the question, relevant history and settings match. If a sync invalidates the cache while an answer is being generated, later requests won't reuse that answer.
-
-If an answer stream breaks, the app discards the partial reply and excludes that exchange from the next question. The server checks that the final answer matches the streamed text before caching it. This detects delivery errors, not incorrect claims.
-
-### Multilingual Answers
-
-Vault Markdown is indexed as UTF-8 text. In hybrid mode, all languages share the same embedding model. `response_language` controls generation, not retrieval, and is included in the Redis cache key so answers in different languages do not collide.
-
-With `auto`, the app checks the latest question, excluding hashtags, even when no notes match. If the language is unclear (for example, only digits or kanji), the empty-result message defaults to Korean. An explicit language takes priority.
-
 ## Project Structure
 
 ```text
@@ -182,6 +185,7 @@ ObsidianRagChat/
 |- search/                        # Elasticsearch, question classification and Redis
 |- search/notes.py                # Keyword and hybrid search execution
 |- rag/generator.py               # Model input, generation and answer events
+|- rag/price_comparison.py        # Source checks, totals and price rankings
 |- rag/{retrieval,comparison}.py  # Note ranking and comparison rules
 |- rag/context.py                 # Evidence selection and context limits
 |- scripts/                       # Offline evaluation and maintenance
@@ -190,6 +194,25 @@ ObsidianRagChat/
 ```
 
 ## Verification
+
+### From search to answer
+
+The [24-question review](tests/EVALUATION.md#everyday-questions) used one vault of 36 fictional notes in three languages. For questions about changed plans, rental prices and other everyday decisions, we checked which notes the app found, whether the conclusion was right and whether the cited text supported the details.
+
+### Before and after
+
+The app puts the matching passage first when a note is long. When comparing settings, it can also pair values with their source numbers alongside the original excerpts if the mapping is clear.
+
+| Check on synthetic notes | Before | After |
+|---|---:|---:|
+| [Known supporting sentence retained in the model input for a long note](tests/EVALUATION.md#context-retention-no-api-key) | 10/30 | 30/30 |
+| [Correct comparison of settings with supporting citations, filtered by tag](tests/EVALUATION.md#paired-answer-review) | 5/18 | 18/18 |
+
+The commands below reproduce the first check. The second is a recorded regression test of six development examples in three languages. Each isolates a specific change; neither measures accuracy across an entire vault.
+
+[Unseen questions and selection criteria](tests/EVALUATION.md#unseen-questions) · [Answer detail and citation review](tests/EVALUATION.md#answer-fidelity)
+
+### Run the checks locally
 
 [CI](.github/workflows/ci.yml) runs on pushes to `main` and pull requests. It checks the Python backend, tests and builds the frontend, and builds all three application images. It does not deploy them.
 
@@ -232,7 +255,7 @@ Both search endpoints accept the same input. `query` takes 1–4,000 characters,
 | Method | Endpoint | Description |
 |--------|----------|-------------|
 | `POST` | `/api/search` | Full RAG answer |
-| `POST` | `/api/search/stream` | For an uncached answer, forwards Responses API text deltas as SSE; cache hits return the stored answer |
+| `POST` | `/api/search/stream` | Streams the answer and sources via SSE. Calculated comparisons and cache hits send the answer text in one event |
 | `DELETE` | `/api/cache` | Clear RAG response cache |
 | `GET` | `/api/cache/stats` | Redis keyspace statistics, not the answer reuse rate |
 | `GET` | `/api/notes/count` | Number of notes indexed in Elasticsearch |
