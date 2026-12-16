@@ -9,7 +9,7 @@ Ask questions about your Obsidian notes in English, Korean or Japanese. Select a
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
 [![CI](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml)
 
-[Quick start](#quick-start) · [Usage](#usage) · [Architecture](#architecture) · [Verification](#verification)
+[Demo](#demo) · [Architecture](#architecture) · [Verification](#verification) · [Quick Start](#quick-start) · [Usage](#usage)
 
 ## Demo
 
@@ -17,14 +17,16 @@ The meeting notes mention both June 10 and June 17. Which date should go in the 
 
 ![The room booking app launches on June 17 at 10 a.m. The expanded note shows the original June 10 plan.](assets/screenshots/demo-en-answer.png)
 
+### Why was it pushed back?
+
+The follow-up doesn’t name the app. The chat uses the previous question to find a different note, `[2]`, about duplicate bookings on slow connections.
+
+![The follow-up uses the previous question to find the duplicate booking issue and the need to retest.](assets/screenshots/demo-en-followup.png)
+
 Each language uses six fictional notes. The demo replays real hybrid search results and model answers, including the original excerpts and a verified Redis cache hit. Times and token counts come from individual requests, not a benchmark.
 
 <details>
-<summary>Follow-up, tag filter, cached answer and start screen</summary>
-
-### Why was it pushed back?
-
-![The follow-up uses the previous question to find the duplicate booking issue and the need to retest.](assets/screenshots/demo-en-followup.png)
+<summary>Tag search, cached answer and start screen</summary>
 
 ### What needs testing before launch?
 
@@ -43,6 +45,81 @@ With the same settings, Redis returned the original answer and sources without a
 Open `http://127.0.0.1:3000?lang=en` after starting the app. Append `&demo=answer`, `&demo=followup`, `&demo=tag` or `&demo=cache` to replay an example. Sending a new question uses your configured backend and may include the sample conversation.
 
 </details>
+
+## Architecture
+
+![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
+
+[Open the full-size diagram](assets/architecture/obsidian_rag_architecture_enterprise.svg)
+
+The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index and numbers the matching excerpts. The note limit counts files, not passages.
+
+**How notes are split.** The hybrid index uses Markdown headings (levels 1–3) to split notes into sections. It can combine short sections at the same level. Long sections are split into chunks of up to 512 tokens with about 50 tokens of overlap, keeping Korean and Japanese characters intact.
+
+**How evidence is selected.** Hybrid search keeps up to five distinct passages per selected note. If the initial search hits its limit, the app can reuse the query vector to look inside those notes for missing evidence without another embedding request.
+
+| Search path | Which notes compete? |
+|---|---|
+| Keyword search (default) | Elasticsearch searches filenames and text, giving filenames triple weight. An optional tag filter narrows the search. No embedding key or Qdrant is needed. |
+| Hybrid, no tag | Qdrant ranks passages by meaning. Elasticsearch supplies filename and folder candidates across pages. Reciprocal Rank Fusion (RRF) combines the two **note rankings**, not vector and full-text scores. A folder name is a hint, not a filter. |
+| Hybrid, with tags | Elasticsearch lists every path matching at least one tag. Qdrant ranks passages only within that set, without a title boost. No matching paths means no query embedding. A filter error never widens the search to the whole vault. |
+
+Most answers appear as the model writes them. For [simple price comparisons](tests/EVALUATION.md#price-comparisons), the app checks the sources, quantities, rates and one-time fees. In the two-quote example shown above, Python calculates both totals and the difference. For three or more quotes, it sorts them by total cost. If verification is inconclusive, the app may make a second model request for a regular answer using the full context.
+
+<details>
+<summary>Ranking rules, comparisons and additional evidence</summary>
+
+**When a body match can move up.** For untagged hybrid requests of at least five notes, the app can make one extra Elasticsearch lookup. If the only body match or the leader by at least 30% is already a vector candidate below fifth place, it can move to fifth. The path and content hash must agree across indexes. The first four stay put. Single-fragment queries and failed lookups skip this body adjustment.
+
+**Comparing two subjects.** For untagged hybrid requests of five or more notes without a clear body leader, only the last slot is reconsidered. If it repeats clues found in two earlier notes, a single candidate that adds a new clue about the other subject can replace it.
+
+For explicit Korean comparisons such as `Atlas에서 구독 내역과 결제 내역을 각각 비교해 줘`, the app may also search the two subjects separately. All selected notes must be in the named folder. Only existing candidates in that folder compete. The split searches select a note; the original question still determines its supporting passages.
+
+**Comparisons within a tag.** For hybrid requests of at least five notes, a question like `#Ops Compare production and staging timeout defaults` can bring in the missing side. The app protects a last note that already gives a quantity for a requested environment. A single candidate can replace it when the scores are close or when a table row matches the missing environment, field (or documented alias) and unit. The note limit and embedding request count stay the same.
+
+For a standalone comparison of defaults, the app can place the two values and their source numbers next to each other in the model input. This adds some input tokens but keeps the original excerpts. The lookup is omitted when the match is ambiguous. For example, “no longer defaults to 5 ms” stays in the excerpt without a separate claim that the default is 5 ms.
+
+**From passages to an answer.** The count limits notes, not passages. Hybrid search ignores tag-only opening blocks in multi-chunk notes with a known chunk count. When titles tie, up to two distinct passages per note help break the tie. Exact copies still share a result slot.
+
+**Context limits.** Looking up more passages can add a Qdrant round trip. If that lookup fails, the original matches remain available. Multiple passages leave less room for surrounding text, so a distant exception may still be missing.
+
+**Optional evidence.** Hybrid search can add one short passage (up to 128 tokens) from matches ranked 6–10 within a selected note. It must match two query terms and either have a heading that matches two terms or sit next to a primary match.
+
+When the five primary matches miss a function's defaults, a table row or a parameter list, the app also checks the original vector hits for those structures. It can append one more whole chunk across all notes (up to 512 tokens, space permitting) without changing note order or making another request. The model is asked to cite each fact separately and to distinguish missing evidence in an excerpt from missing information in the full note.
+
+</details>
+
+## Verification
+
+### From search to answer
+
+The [24-question review](tests/EVALUATION.md#everyday-questions) used one vault of 36 fictional notes in three languages. For questions about changed plans, rental prices and other everyday decisions, we checked which notes the app found, whether the conclusion was right and whether the cited text supported the details.
+
+### Before and after
+
+The app puts the matching passage first when a note is long. When comparing settings, it can also pair values with their source numbers alongside the original excerpts if the mapping is clear.
+
+| Check on synthetic notes | Before | After |
+|---|---:|---:|
+| [Known supporting sentence retained in the model input for a long note](tests/EVALUATION.md#context-retention-no-api-key) | 10/30 | 30/30 |
+| [Correct comparison of settings with supporting citations, filtered by tag](tests/EVALUATION.md#paired-answer-review) | 5/18 | 18/18 |
+
+You can [run the first check locally](#development-and-testing). The second result comes from testing six development examples in three languages. Each check isolates a specific change; neither measures accuracy across an entire vault.
+
+[Unseen questions and selection criteria](tests/EVALUATION.md#unseen-questions) · [Answer detail and citation review](tests/EVALUATION.md#answer-fidelity)
+
+## Tech Stack
+
+| Role | Technology |
+|------|------------|
+| Frontend | React 19 + Vite 8.3.8 + TypeScript + Tailwind CSS v4 |
+| API | FastAPI (Python 3.11+) |
+| Vector DB | Qdrant (optional, hybrid mode) |
+| Full-text Search | Elasticsearch 8.19.26 |
+| Cache | Redis 7.2.17 (30 min TTL) |
+| LLM | `gpt-6-luna` (server-selected, OpenAI Responses API) |
+| Embedding | text-embedding-3-small (1536 dimensions, filename prefix included) |
+| Runtime | Docker + Docker Compose |
 
 ## Quick Start
 
@@ -120,60 +197,6 @@ Vault Markdown is indexed as UTF-8 text. In hybrid mode, all languages share the
 
 With `auto`, the app checks the latest question, excluding hashtags, even when no notes match. If the language is unclear (for example, only digits or kanji), the empty-result message defaults to Korean. An explicit language takes priority.
 
-## Architecture
-
-![Obsidian RAG Chat architecture](assets/architecture/obsidian_rag_architecture_enterprise.png)
-
-[Open the full-size diagram](assets/architecture/obsidian_rag_architecture_enterprise.svg)
-
-The sync worker checks for changed notes on startup and waits ten minutes between runs. The web server checks Redis before searching. On a miss it searches the vault index and numbers the matching excerpts. The note limit counts files, not passages.
-
-Most answers appear as the model writes them. For [simple price comparisons](tests/EVALUATION.md#price-comparisons), the app checks the sources, quantities, rates and one-time fees. Python then calculates the difference between two quotes or sorts three or more by total cost. If verification is inconclusive, the app may make a second model request for a regular answer using the full context.
-
-| Search path | Which notes compete? |
-|---|---|
-| Keyword search (default) | Elasticsearch searches filenames and text, giving filenames triple weight. An optional tag filter narrows the search. No embedding key or Qdrant is needed. |
-| Hybrid, no tag | Qdrant ranks passages by meaning. Elasticsearch supplies filename and folder candidates across pages. Reciprocal Rank Fusion (RRF) combines the two **note rankings**, not vector and full-text scores. A folder name is a hint, not a filter. |
-| Hybrid, with tags | Elasticsearch lists every path matching at least one tag. Qdrant ranks passages only within that set, without a title boost. No matching paths means no query embedding. A filter error never widens the search to the whole vault. |
-
-<details>
-<summary>How chunks, rankings and comparison evidence are selected</summary>
-
-**When a body match can move up.** For untagged hybrid requests of at least five notes, the app can make one extra Elasticsearch lookup. If the only body match or the leader by at least 30% is already a vector candidate below fifth place, it can move to fifth. The path and content hash must agree across indexes. The first four stay put. Single-fragment queries and failed lookups skip this body adjustment.
-
-**Comparing two subjects.** For untagged hybrid requests of five or more notes without a clear body leader, only the last slot is reconsidered. If it repeats clues found in two earlier notes, a single candidate that adds a new clue about the other subject can replace it.
-
-For explicit Korean comparisons such as `Atlas에서 구독 내역과 결제 내역을 각각 비교해 줘`, the app may also search the two subjects separately. All selected notes must be in the named folder. Only existing candidates in that folder compete. The split searches select a note; the original question still determines its supporting passages.
-
-**Comparisons within a tag.** For hybrid requests of at least five notes, a question like `#Ops Compare production and staging timeout defaults` can bring in the missing side. The app protects a last note that already gives a quantity for a requested environment. A single candidate can replace it when the scores are close or when a table row matches the missing environment, field (or documented alias) and unit. The note limit and embedding request count stay the same.
-
-For a standalone comparison of defaults, the app can place the two values and their source numbers next to each other in the model input. This adds some input tokens but keeps the original excerpts. The lookup is omitted when the match is ambiguous. For example, “no longer defaults to 5 ms” stays in the excerpt without a separate claim that the default is 5 ms.
-
-**From Markdown to passages.** The hybrid index splits on level 1–3 headings and can combine short sibling sections. Long sections use windows of up to 512 tokens, with about 50 tokens of overlap. Window boundaries preserve complete characters, including Korean and Japanese.
-
-**From passages to an answer.** The count limits notes, not passages. Hybrid search ignores tag-only opening blocks in multi-chunk notes with a known chunk count. When titles tie, up to two distinct passages per note help break the tie. Exact copies still share a result slot.
-
-The app keeps up to five distinct primary matches per selected note. If the global candidate list fills up, it can reuse the query vector to look for missing evidence inside those notes. This can add a Qdrant round trip, not another embedding call. A failed lookup leaves the original hits intact. Multiple hits share a smaller allowance for neighboring text, so distant exceptions may still be missing.
-
-**Optional evidence.** Hybrid search can add one short passage (up to 128 tokens) from matches ranked 6–10 within a selected note. It must match two query terms and either have a heading that matches two terms or sit next to a primary match.
-
-When the five primary matches miss a function's defaults, a table row or a parameter list, the app also checks the original vector hits for those structures. It can append one more whole chunk across all notes (up to 512 tokens, space permitting) without changing note order or making another request. The model is asked to cite each fact separately and to distinguish missing evidence in an excerpt from missing information in the full note.
-
-</details>
-
-## Stack
-
-| Role | Technology |
-|------|------------|
-| Frontend | React 19 + Vite 8.3.8 + TypeScript + Tailwind CSS v4 |
-| API | FastAPI (Python 3.11+) |
-| Vector DB | Qdrant (optional, hybrid mode) |
-| Full-text Search | Elasticsearch 8.19.26 |
-| Cache | Redis 7.2.17 (30 min TTL) |
-| LLM | `gpt-6-luna` (server-selected, OpenAI Responses API) |
-| Embedding | text-embedding-3-small (1536 dimensions, filename prefix included) |
-| Runtime | Docker + Docker Compose |
-
 ## Project Structure
 
 ```text
@@ -193,26 +216,7 @@ ObsidianRagChat/
 |- docker-compose.yml             # Local services and port bindings
 ```
 
-## Verification
-
-### From search to answer
-
-The [24-question review](tests/EVALUATION.md#everyday-questions) used one vault of 36 fictional notes in three languages. For questions about changed plans, rental prices and other everyday decisions, we checked which notes the app found, whether the conclusion was right and whether the cited text supported the details.
-
-### Before and after
-
-The app puts the matching passage first when a note is long. When comparing settings, it can also pair values with their source numbers alongside the original excerpts if the mapping is clear.
-
-| Check on synthetic notes | Before | After |
-|---|---:|---:|
-| [Known supporting sentence retained in the model input for a long note](tests/EVALUATION.md#context-retention-no-api-key) | 10/30 | 30/30 |
-| [Correct comparison of settings with supporting citations, filtered by tag](tests/EVALUATION.md#paired-answer-review) | 5/18 | 18/18 |
-
-The commands below reproduce the first check. The second is a recorded regression test of six development examples in three languages. Each isolates a specific change; neither measures accuracy across an entire vault.
-
-[Unseen questions and selection criteria](tests/EVALUATION.md#unseen-questions) · [Answer detail and citation review](tests/EVALUATION.md#answer-fidelity)
-
-### Run the checks locally
+## Development and Testing
 
 [CI](.github/workflows/ci.yml) runs on pushes to `main` and pull requests. It checks the Python backend, tests and builds the frontend, and builds all three application images. It does not deploy them.
 
