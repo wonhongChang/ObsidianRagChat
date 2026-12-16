@@ -7,6 +7,7 @@ Ask a question in English, Korean or Japanese and check the answer against your 
 [![Python 3.11+](https://img.shields.io/badge/python-3.11+-blue.svg)](https://www.python.org/downloads/)
 [![Docker](https://img.shields.io/badge/docker-%230db7ed.svg?logo=docker&logoColor=white)](https://www.docker.com/)
 [![FastAPI](https://img.shields.io/badge/FastAPI-005571?logo=fastapi)](https://fastapi.tiangolo.com/)
+[![CI](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/wonhongChang/ObsidianRagChat/actions/workflows/ci.yml)
 
 ## Demo
 
@@ -43,15 +44,20 @@ Open `http://127.0.0.1:3000?lang=en` for the start screen. Add `&demo=answer`, `
 
 A correct search hit is only useful if the model sees it and attributes it to the right note. On a public fixture with **30 known passages**, keeping the matched text first preserved the supporting sentence in **30/30** cases, up from **10/30** when only the beginning of a note was supplied. This checks context assembly, not answer accuracy.
 
-A separate review compared actual model answers on the same synthetic questions before and after a change to tagged comparisons. A pass required both a correct answer and citations supporting its factual claims.
+**Comparing settings.** Even when both values reached the model, it sometimes reported one as missing. Pairing each value with its source and revising the comparison instructions helped on the same development questions. Passing required a correct answer backed by the cited excerpts.
 
-| Question set | Before | After |
+| Tagged comparison test | Before | After |
 |---|---:|---:|
-| General questions | 35/36 | 35/36 |
-| Controlled fifth-place candidates | 6/9 | 9/9 |
 | Similar settings across environments (6 comparisons × 3 languages) | 5/18 | 18/18 |
+| Answer and citation checks with candidates 5 and 6 fixed (no index search) | 6/9 | 9/9 |
 
-Retrieval alone found both values but sometimes the model still said one was missing. Giving each value its source number alongside the original excerpts resolved the targeted cases. The same questions informed the fix, so this is a regression result, not a measure of accuracy on new notes. [Review criteria, rejected variants and token costs](tests/EVALUATION.md#paired-answer-review)
+The 36 general questions were a control. The inputs did not change, so the original answers (35 passes) were reused. [Comparison method and costs](tests/EVALUATION.md#paired-answer-review)
+
+**Keeping important details.** A follow-up about a release delay omitted “when the connection was slow.” We now give extra instructions for questions about causes, conditions and appearance. In three trials per known failure, the answer kept the network condition **2/3 → 3/3** times and described a diagonal grid precisely **0/3 → 3/3** times.
+
+With new synthetic excerpts, strict passes went from **9/12 to 10/12** on mixed questions and **4/6 to 5/6** on a later visual check. Only seven prompts changed. Both versions dropped “paying” from “per paying adult.” These small checks isolate answer generation, not search accuracy. [Scoring, limitations and token counts](tests/EVALUATION.md#answer-fidelity)
+
+**A change we did not ship.** We tried tailoring translation instructions to the language of the first excerpt. The candidate passed all 18 familiar questions (13 with the current prompt in a fresh run), but fell from **19/24 to 17/24** on new questions. It even turned “mill” into a watermill without evidence. We kept the current prompt. [What failed on unseen notes](tests/EVALUATION.md#unseen-questions)
 
 ## Architecture
 
@@ -76,7 +82,7 @@ For explicit Korean comparisons such as `Atlas에서 구독 내역과 결제 내
 
 **Comparisons within a tag.** For hybrid requests of at least five notes, a question like `#Ops Compare production and staging timeout defaults` can bring in the missing side. The app protects a last note that already gives a quantity for a requested environment. A single candidate can replace it when the scores are close or when a table row matches the missing environment, field (or documented alias) and unit. The note limit and embedding request count stay the same.
 
-For a standalone comparison of defaults, the app can place the two values and their source numbers next to each other in the model input. This adds some input tokens but keeps the original excerpts. The lookup is omitted when the match is ambiguous.
+For a standalone comparison of defaults, the app can place the two values and their source numbers next to each other in the model input. This adds some input tokens but keeps the original excerpts. The lookup is omitted when the match is ambiguous. For example, “no longer defaults to 5 ms” stays in the excerpt without a separate claim that the default is 5 ms.
 
 **From Markdown to passages.** The hybrid index splits on level 1–3 headings and can combine short sibling sections. Long sections use windows of up to 512 tokens, with about 50 tokens of overlap. Window boundaries preserve complete characters, including Korean and Japanese.
 
@@ -153,7 +159,11 @@ Put `#DemoRAG #Ops` at the top of a note, before the first blank line or Markdow
 And how long does it last? #DemoRAG
 ```
 
-A leading tag starts a new question. For the follow-up above, the tag at the end keeps the same filter while the app uses recent conversation to clarify “it”. The filter always comes from the current question. Redis can reuse the answer for matching requests, including relevant history.
+A leading tag starts a new question. For the follow-up above, the tag at the end keeps the same filter while the app uses the current conversation to clarify “it”. The filter always comes from the current question. Repeating a follow-up in another chat does not make it a standalone question.
+
+Redis reuses answers when the question, relevant history and settings match. If a sync invalidates the cache while an answer is being generated, later requests won't reuse that answer.
+
+If an answer stream breaks, the app discards the partial reply and excludes that exchange from the next question. The server checks that the final answer matches the streamed text before caching it. This detects delivery errors, not incorrect claims.
 
 ### Multilingual Answers
 
@@ -170,7 +180,8 @@ ObsidianRagChat/
 |- frontend/                      # React chat and streaming client
 |- embed/                         # Markdown loading, chunking, embeddings and Qdrant
 |- search/                        # Elasticsearch, question classification and Redis
-|- rag/generator.py               # Search and generation
+|- search/notes.py                # Keyword and hybrid search execution
+|- rag/generator.py               # Model input, generation and answer events
 |- rag/{retrieval,comparison}.py  # Note ranking and comparison rules
 |- rag/context.py                 # Evidence selection and context limits
 |- scripts/                       # Offline evaluation and maintenance
@@ -179,6 +190,8 @@ ObsidianRagChat/
 ```
 
 ## Verification
+
+[CI](.github/workflows/ci.yml) runs on pushes to `main` and pull requests. It checks the Python backend, tests and builds the frontend, and builds all three application images. It does not deploy them.
 
 From the repository root in a local Python 3.11 virtual environment, not the runtime image:
 
@@ -189,6 +202,15 @@ python -m scripts.evaluate_rag
 ```
 
 The default commands use synthetic data, mocked services and in-memory Qdrant. No vault, keys or paid calls are required. The first run may download tokenizer data. Only the optional `--retrieval` benchmark calls paid embeddings. [Test coverage and limitations](tests/EVALUATION.md)
+
+To check the frontend locally with Node.js 22, run these commands from `frontend/`:
+
+```bash
+npm ci
+npm test
+npm run lint
+npm run build
+```
 
 ## API
 
@@ -212,7 +234,7 @@ Both search endpoints accept the same input. `query` takes 1–4,000 characters,
 | `POST` | `/api/search` | Full RAG answer |
 | `POST` | `/api/search/stream` | For an uncached answer, forwards Responses API text deltas as SSE; cache hits return the stored answer |
 | `DELETE` | `/api/cache` | Clear RAG response cache |
-| `GET` | `/api/cache/stats` | Cache statistics |
+| `GET` | `/api/cache/stats` | Redis keyspace statistics, not the answer reuse rate |
 | `GET` | `/api/notes/count` | Number of notes indexed in Elasticsearch |
 | `GET` | `/health` | Health check |
 

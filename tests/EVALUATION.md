@@ -1,14 +1,95 @@
 # Evaluating Obsidian RAG Chat
 
-Three checks answer different questions. A relevant file in the top five can still lose its supporting paragraph, and a model can misread two correctly retrieved values.
+These checks answer different questions. A relevant file in the top five can still lose its supporting paragraph, and a model can misread two correctly retrieved values.
 
 | Question | Evidence | Reproducibility |
 |---|---|---|
 | Did the supporting sentence reach the model input? | [30 known passages](#reproducible-fixture) | Public, no API key |
 | Did vector search find the expected file? | [Historical vector-only run](#isolated-vector-retrieval-optional-paid-api) | Public fixture, paid embeddings |
 | Did the generated answer say the right thing and cite it correctly? | [Paired answer review](#paired-answer-review) | Historical review, not part of the public test command |
+| Did an explanation preserve the conditions or the geometry in the excerpt? | [Answer fidelity](#answer-fidelity) | Fixed inputs, offline routing tests and a separate paid review |
+| Did a further change generalize to unfamiliar notes? | [Unseen questions](#unseen-questions) | Rejected candidate, synthetic notes, separate paid review |
+| Can a local citation check prevent a bad answer from being shown? | [Citation and delivery checks](#citation-and-delivery-checks) | Offline regression tests and a separate fixed-stream review |
+
+## What CI checks
+
+[GitHub Actions](../.github/workflows/ci.yml) runs on pushes to `main`, pull requests and manual dispatch. The backend job uses Python 3.11, runs `pip check`, pytest and the public 30-question context report. It enables the opt-in BuildKit test with `TEST_DOCKER_BUILD_CONTEXT=1`. That test checks a synthetic directory against the repository's Docker ignore rules. The frontend job uses Node 22 for the stream tests, lint and a production build. A separate job builds the web, sync and frontend images without starting the stack or publishing images.
+
+The jobs do not use a vault, service credentials or paid inference. Package installation, image pulls and the first tokenizer download still require network access. A green run does **not** measure the accuracy of generated answers or prove that a live index is up to date.
+
+## Citation and delivery checks
+
+**Keep immediate streaming by default.** The client now rejects broken or out-of-order frames, incomplete responses and final text that differs from the displayed deltas. Failed turns stay out of the next request. The server checks the completed body before caching it. A cache hit still sends its body as a token, without repeating it in the completion event.
+
+The citation experiment was retired from the server. It buffered comparison and source requests, checked explicit numbered labels against the excerpts sent to the model and could remove one spurious same-number Markdown link. It could not verify the underlying claims and could suppress a valid uncited refusal.
+
+In 106 archived synthetic responses, 93 correct answers had explicit labels. We changed one reference per answer in two separate tests. The local rules detected all 93 out-of-range numbers and all 93 placeholder links, but only 52 of the 93 questions would have used buffering. The remaining 41 would still expose the injected error. Switching to a different **in-range** number did not trip the check in any of 61 multi-source examples. These injections are not model error rates.
+
+A separate review used 24 new synthetic multi-note questions (eight per language). We recorded one real model stream per question and replayed it through the direct, withhold-only and single-repair policies. All three returned **identical answers**. The right sources were selected in 24/24, but two conclusions misapplied their evidence: the wrong day before a midnight deadline and an unnecessary refusal after subtracting a packaging fee. Fourteen answers met the strict rubric, or 19 if five borderline omissions are accepted. No natural answer was repaired. The 24 calls used 12,461 input and 2,680 output tokens, with no extra validation calls. These are fixed excerpts, not a benchmark of retrieval or a live vault.
+
+Run the public regressions offline: `python -m pytest tests/test_context.py tests/test_context_budget.py tests/test_answer_delivery.py tests/test_luna_api.py tests/test_cache.py` and, in `frontend`, `npm test`. The historical model streams and scoring files are not part of these unit tests.
+
+### Stability checks
+
+- Follow-ups use only the current request's conversation window. Repeating “그 설정값은?” in three different conversations must not cause a cache hit across topics. Both JSON and streaming answers use the same cache generation. A generation change during a request prevents reuse of its answer, even if invalidation races the final write. When Redis cannot supply a generation, the request bypasses the cache.
+- Keyword timeouts and failed shards are errors, not evidence that a note is missing. Neither endpoint generates or caches an answer from that partial result. Blocking SDK and storage calls run outside the event loop; the health endpoint must still respond during a stalled cache lookup.
+- Comparison lookups use the final numbered excerpts. Clipped evidence or an ambiguous assignment such as `-5 ms`, `1,200 ms` or `10-15 ms` skips the extra lookup rather than presenting a different number. The original text remains available to the model.
+- A sentence such as `Production RenderLag no longer defaults to 5 ms.` used to produce a lookup listing 5 ms as the current default. Six English, Korean and Japanese regression examples cover overrides, former values and a historical table heading. The app now omits that optional lookup without filtering the excerpts. This checks the model input, not the model's interpretation of it.
+
+On a local replay of the archived synthetic data, all 93 sets of ranked excerpts and model inputs matched the previous implementation. The replay used saved vectors, in-memory Qdrant, recorded Elasticsearch responses and controlled comparison candidates. In a separate fixed-excerpt check, all 130 model input hashes matched. These sets overlap. Neither comparison measures the accuracy of newly generated answers.
+
+## Unseen questions
+
+**Decision: keep the current prompt.** This follow-up review on 2026-12-16 tested extra guidance based on the question, the requested language and the detected language of the first source excerpt. The aim was to keep counts, qualifications, names and spatial relationships intact. The candidate was evaluated separately from the running service and is not part of the application.
+
+We used the 18 questions from [the earlier review](#answer-fidelity) for development. A separate author prepared 24 different synthetic notes, questions and scoring criteria, eight questions per language. We recorded the file hash and fixed the candidate before opening the new set. Each question had one fixed excerpt. Both versions used the same question, language and evidence, `gpt-6-luna`, and a 1,600-token answer limit. The two answers were presented in randomized order for review. No retrieval or live vault was tested.
+
+| First answer per question | Current | Candidate | Input + output tokens |
+|---|---:|---:|---:|
+| Familiar development questions | 13/18 | 18/18 | 9,413 → 10,090 |
+| Unseen questions, all | 19/24 | 17/24 | 13,998 → 14,500 |
+| Of those, changed model inputs | 10/11 | 9/11 | 6,272 → 6,743 |
+| Of those, identical model inputs | 9/13 | 8/13 | 7,726 → 7,757 |
+
+The current baseline was generated again, not copied from the previous 15/18 run. Details that had previously passed were sometimes missing, including the number of workspaces and the exposed clay on a mug. The paying-adult rule was present in the first new baseline answer but its citation was missing. Across three trials per familiar failure, strict passes went from 0/3 to 3/3 for the staff count, 2/3 to 3/3 for the admission rule and 0/3 to 3/3 for the staggered pattern. These repeats informed selection and are not extra independent questions.
+
+**Why the candidate failed.** On the 11 unseen questions with changed inputs, one answer recovered the type of rope repair. Two previously passing answers failed. One called a mill a watermill without any evidence about its power source. Another did not specify that the 90-minute deadline started when a notice was posted. All 48 answers on the new set cited the one available note, so reference numbers alone could not detect these errors. On the 13 identical inputs, two passes were lost and one gained through regeneration alone. We do not attribute that difference to the instructions.
+
+The strict review required explicit quantities, exceptions and temporal or spatial qualifiers. Accepting three debatable omissions (the notice being posted, per-rental pricing, and “just” before a join) gives **20/24 for both versions**. Neither reading satisfies the release rule: improved results on unseen questions with no lost passes or new unsupported facts on changed inputs, plus at most 15% extra tokens. The gap is a warning about fitting familiar questions, not proof of its cause or a population accuracy estimate.
+
+**Other checks.** A broader variant changed a printed proof strip to film and mistranslated a fabric detail. We therefore left explicit comparisons and code-like identifiers alone. Against 63 older questions and one meeting follow-up, this guarded candidate preserved all 64 passes. Nine model inputs changed and received new answers; the other 55 used earlier responses after full message-hash checks. This regression check did not override the unseen failures.
+
+New-set token use increased 3.59% overall and 7.51% for changed inputs. Including development, rejected variants and additional checks, there were 160 new calls (119,970 input and 11,753 output tokens). No new embeddings were purchased. The experimental runner, synthetic packets and raw answers remain local.
+
+## Answer fidelity
+
+On 2026-12-16 we isolated generation from retrieval. Starting from `969a45d`, we kept the question, excerpts, history, response language, model (`gpt-6-luna`) and output cap fixed within each pair. No personal notes, new retrieval, query rewriting or embeddings were needed. The new rules match wording in the latest question in Korean, English or Japanese, ignoring hashtags. They ask for the circumstances and action behind a cause, or the relationships between elements in a visual description. They do not check the resulting text or guarantee a verbatim quote. [Routing tests](test_luna_generation.py) use no paid calls.
+
+**Development checks.** The original meeting screenshot omitted the slow connection. We reconstructed the input from the recorded history, source order and complete synthetic note chunks (766 input tokens, matching the original count). A first exploratory replay with shorter display excerpts was discarded. The other failure translated a Japanese diagonal lattice as hatching without specifying intersecting lines. We tried multiple formulations on these two questions. A general instruction still dropped details, and applying the longer instructions to every question produced less precise wording in unrelated answers. The final rules are scoped to the requested explanation.
+
+| Development example | Before | Scoped instructions | Input + output tokens, before → after |
+|---|---:|---:|---:|
+| Release delay: slow connection, two presses, duplicate reservation and retest | 2/3 | 3/3 | 2,492 → 2,564 |
+| Japanese to English: color, diagonal grid and release authority | 0/3 | 3/3 | 6,532 → 6,644 |
+
+Each row repeats **one** question three times per version, not three independent questions. We counted “diagonal grid” as preserving the crossing structure. These examples informed the instructions. The remaining 62 previously passing questions from the [comparison review](#paired-answer-review) retained their passes: three changed inputs were regenerated; for 59 identical inputs we reused the new baseline answers after checking the full message hashes. Counting the first trial of the lattice question only, the 36 general questions went from 35 to 36 passes in this review. This differs from the earlier comparison experiment below, where none of those inputs changed.
+
+**New questions.** We fixed 12 new questions and their rubrics before choosing the instructions. After those 12 did not exercise the visual branch, we added a separate six-question visual probe without changing the rules. Each set was evenly split between the three question languages, with one synthetic excerpt per question. Both sides were generated once, including for identical inputs. Passing required the requested facts, qualifications and support in the numbered source, or a justified refusal.
+
+| New set | Strict passes before → after | Changed prompts | Input + output tokens before → after |
+|---|---:|---:|---:|
+| Mixed questions | 9/12 → 10/12 | 3/12 | 5,956 → 6,076 |
+| Additional visual descriptions | 4/6 → 5/6 | 4/6 | 3,130 → 3,294 |
+
+The mixed set required explicit counts: the old answer omitted “two” workspaces, and both versions omitted “one” extra staff member. If implied counts were accepted, both would pass 11/12. Both dropped “paying” from “per paying adult.” In the visual probe the old answer read a filled disc as a physically hard object. Both versions changed a product name and failed to specify the exact midpoint between two motifs. The name changed differently on identical input; sampling alone can change the output.
+
+On each side, all 17 factual answers pointed to the expected note; a single available source makes citation selection trivial. The correct number did not guarantee complete support: the unsupported description of hardness and the altered name occurred before, the altered name persisted after, and both versions broadened the admission rule. The fee question correctly declined to infer a price from an unrelated map charge. No previously passing case became a failure. Only seven prompts changed (5/7 → 7/7); the other eleven are controls. These small, manually reviewed sets do not measure retrieval, real-vault accuracy or a reliable effect size.
+
+The two new sets used 9,086 → 9,370 tokens (+3.13%). Across development, rejected variants and both new sets there were 202 actual generation calls (274,012 input and 11,499 output tokens); replayed answers were not billed again. Token counts are not dollar costs. The raw review packets stay outside this repository.
 
 ## Paired answer review
+
+This earlier experiment changed tagged comparisons only. All 36 general-question inputs matched their earlier hashes, so their recorded answers were reused. The unchanged result is a control, not a second generation run.
 
 **What changed.** A production note can name a setting and define its alias, while a staging table uses only that alias. For example, one synthetic note gave `PierceStep = 26 mm` and defined `needle pitch` as the same field. Another gave `staging | needle pitch | 11 mm`. One failure mode was dropping that second source. Another was finding both values but incorrectly saying one was unavailable.
 
