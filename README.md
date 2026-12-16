@@ -12,6 +12,8 @@ Ask a question in English, Korean or Japanese and check the answer against your 
 
 The screenshots use public synthetic notes and scripted hybrid search, follow-up, and cache-hit examples. The displayed answers, timing, and usage are illustrative, not live model outputs or performance measurements.
 
+Select a citation such as `[1]` to read the passage behind it. The demo includes sample headings and excerpts in all three languages. In a live search, the answer follows your language setting, but the headings and excerpts stay in the original language so you can check them against your notes.
+
 ![English answer demo](assets/screenshots/demo-en-answer.png)
 
 <details>

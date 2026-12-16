@@ -1,92 +1,78 @@
-import type { ChatModel, ResponseLanguage, TokenUsage } from '../types';
+import { useEffect, useId, useState } from 'react';
+import { Check, ChevronDown, Copy } from 'lucide-react';
+import type { Language, Message } from '../types';
+import { copy as ui } from '../copy';
 
 interface Props {
-  usage: TokenUsage;
-  elapsed?: number;
-  cached?: boolean;
-  model?: ChatModel;
-  responseLanguage?: ResponseLanguage;
+  message: Message;
+  language: Language;
 }
 
-const LANGUAGE_LABELS: Record<ResponseLanguage, string> = {
-  auto: 'Auto language',
-  ko: '한국어',
-  en: 'English',
-  ja: '日本語',
-};
-
+const LANGUAGES = { ko: '한국어', en: 'English', ja: '日本語' };
 const COPY = {
-  auto: {
-    cached: '캐시됨',
-    seconds: (value: string) => `${value}초`,
-    tokens: (value: string) => `${value} 토큰`,
-    inputOutput: (input: string, output: string) => `입력 ${input} · 출력 ${output}`,
-  },
   ko: {
-    cached: '캐시됨',
-    seconds: (value: string) => `${value}초`,
-    tokens: (value: string) => `${value} 토큰`,
-    inputOutput: (input: string, output: string) => `입력 ${input} · 출력 ${output}`,
+    cached: '캐시됨', seconds: '초', details: '응답 상세', tokens: '토큰', input: '입력', output: '출력',
+    copy: '답변 복사', copied: '복사됨', failed: '복사하지 못했어요.',
   },
   en: {
-    cached: 'Cached',
-    seconds: (value: string) => `${value}s`,
-    tokens: (value: string) => `${value} tokens`,
-    inputOutput: (input: string, output: string) => `Input ${input} · Output ${output}`,
+    cached: 'Cached', seconds: 's', details: 'Details', tokens: 'tokens', input: 'Input', output: 'Output',
+    copy: 'Copy answer', copied: 'Copied', failed: 'Could not copy.',
   },
   ja: {
-    cached: 'キャッシュ',
-    seconds: (value: string) => `${value}秒`,
-    tokens: (value: string) => `${value} トークン`,
-    inputOutput: (input: string, output: string) => `入力 ${input} · 出力 ${output}`,
+    cached: 'キャッシュ', seconds: '秒', details: '回答の詳細', tokens: 'トークン', input: '入力', output: '出力',
+    copy: '回答をコピー', copied: 'コピーしました', failed: 'コピーできませんでした。',
   },
-} satisfies Record<ResponseLanguage, {
-  cached: string;
-  seconds: (value: string) => string;
-  tokens: (value: string) => string;
-  inputOutput: (input: string, output: string) => string;
-}>;
+};
 
-export function UsageBadge({ usage, elapsed, cached, model, responseLanguage }: Props) {
-  const isCached = cached || usage.total_tokens === 0;
-  const language = responseLanguage ?? 'auto';
+export function UsageBadge({ message, language }: Props) {
+  const { content, usage, elapsedTime, cached, model, responseLanguage } = message;
   const copy = COPY[language];
-  const elapsedLabel = typeof elapsed === 'number' ? copy.seconds(elapsed.toFixed(isCached ? 3 : 2)) : null;
+  const detailsId = useId();
+  const [expanded, setExpanded] = useState(false);
+  const [status, setStatus] = useState<'copied' | 'failed' | null>(null);
+  const showTokens = usage && !cached && typeof usage.total_tokens === 'number';
+
+  useEffect(() => {
+    if (!status) return;
+    const timer = window.setTimeout(() => setStatus(null), 2000);
+    return () => window.clearTimeout(timer);
+  }, [status]);
+
+  const copyAnswer = async () => {
+    try {
+      await navigator.clipboard.writeText(content);
+      setStatus('copied');
+    } catch {
+      setStatus('failed');
+    }
+  };
 
   return (
-    <div className="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-gray-500 dark:text-gray-400">
-      {isCached ? (
-        <span className="rounded-md bg-green-50 px-2.5 py-1 font-medium text-green-700 dark:bg-green-950/30 dark:text-green-400">
-          {copy.cached}
-        </span>
-      ) : (
-        <span className="rounded-md bg-gray-100 px-2.5 py-1 dark:bg-gray-800">
-          {copy.tokens(usage.total_tokens.toLocaleString())}
-        </span>
+    <footer className="answer-meta">
+      {cached && <span className="cache-hit">{copy.cached}</span>}
+      {typeof elapsedTime === 'number' && <span>{elapsedTime.toFixed(cached ? 3 : 2)}{copy.seconds}</span>}
+      {(model || responseLanguage || showTokens) && (
+        <button type="button" className="usage-button" aria-expanded={expanded} aria-controls={detailsId}
+          onClick={() => setExpanded(!expanded)}>
+          {copy.details}<ChevronDown size={14} aria-hidden="true" />
+        </button>
       )}
-      {elapsedLabel && (
-        <span className="rounded-md bg-gray-100 px-2.5 py-1 dark:bg-gray-800">
-          {elapsedLabel}
-        </span>
-      )}
-      {model && (
-        <span className="rounded-md bg-gray-100 px-2.5 py-1 dark:bg-gray-800">
-          {model}
-        </span>
-      )}
-      {responseLanguage && (
-        <span className="rounded-md bg-gray-100 px-2.5 py-1 dark:bg-gray-800">
-          {LANGUAGE_LABELS[language]}
-        </span>
-      )}
-      {!isCached && (
-        <span className="rounded-md bg-gray-100 px-2.5 py-1 opacity-80 dark:bg-gray-800">
-          {copy.inputOutput(
-            usage.prompt_tokens.toLocaleString(),
-            usage.completion_tokens.toLocaleString(),
-          )}
-        </span>
-      )}
-    </div>
+      <span className="copy-status" role="status">{status && copy[status]}</span>
+      <button type="button" className="copy-answer" title={copy.copy} aria-label={copy.copy}
+        onClick={copyAnswer}>
+        {status === 'copied' ? <Check size={17} /> : <Copy size={16} />}
+      </button>
+      <div id={detailsId} className="usage-details" hidden={!expanded}>
+        {model && <span>{model}</span>}
+        {responseLanguage && <span>{responseLanguage === 'auto' ? ui[language].auto : LANGUAGES[responseLanguage]}</span>}
+        {showTokens && (
+          <>
+            <span>{usage.total_tokens.toLocaleString(language)} {copy.tokens}</span>
+            <span>{copy.input} {usage.prompt_tokens.toLocaleString(language)}</span>
+            <span>{copy.output} {usage.completion_tokens.toLocaleString(language)}</span>
+          </>
+        )}
+      </div>
+    </footer>
   );
 }

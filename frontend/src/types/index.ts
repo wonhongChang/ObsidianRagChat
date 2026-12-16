@@ -14,6 +14,7 @@ export interface Message extends ApiMessage {
   model?: ChatModel;
   responseLanguage?: ResponseLanguage;
   streaming?: boolean;
+  error?: boolean;
 }
 
 export interface Source {
@@ -33,6 +34,8 @@ export interface TokenUsage {
 export const CHAT_MODEL = 'gpt-6-luna' as const;
 export type ChatModel = typeof CHAT_MODEL;
 export type ResponseLanguage = 'auto' | 'ko' | 'en' | 'ja';
+export type Language = Exclude<ResponseLanguage, 'auto'>;
+export type Theme = 'system' | 'light' | 'dark';
 
 export interface ChatSettings {
   topK: number;

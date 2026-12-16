@@ -8,10 +8,13 @@ const { chromium } = require('playwright');
 const dist = path.resolve(__dirname, '../frontend/dist');
 const out = path.resolve(__dirname, '../assets/screenshots');
 const origin = 'http://readme-fixture.invalid';
+const sampleLanguage = {
+  ko: /[가-힣]/, en: /^[\x20-\x7e]+$/, ja: /[ぁ-んァ-ン一-龯]/,
+};
 const copy = {
-  ko: { rec: '권장 5개', clear: '대화 초기화', cached: '캐시됨', count: '8개 노트 검색 가능' },
-  en: { rec: 'Rec 5', clear: 'Clear', cached: 'Cached', count: '8 notes indexed' },
-  ja: { rec: 'おすすめ 5件', clear: 'クリア', cached: 'キャッシュ', count: '8件のノートを検索可能' },
+  ko: { limit: '참조 노트 5개', newChat: '새 대화', cached: '캐시됨', count: '노트 8개' },
+  en: { limit: '5 sources', newChat: 'New chat', cached: 'Cached', count: '8 notes' },
+  ja: { limit: '参照 5件', newChat: '新しいチャット', cached: 'キャッシュ', count: 'ノート 8件' },
 };
 
 async function main() {
@@ -45,29 +48,46 @@ async function main() {
       for (const mode of ['', 'answer', 'tag', 'followup', 'cache']) {
         await page.setViewportSize({ width: 980, height: mode === 'tag' || mode === 'followup' ? 980 : 790 });
         await page.goto(origin + '/?lang=' + lang + (mode ? '&demo=' + mode : ''));
-        await page.getByText(words.count, { exact: true }).waitFor();
-        await page.getByText('GPT-6 Luna', { exact: true }).waitFor();
-        await page.getByText(words.rec, { exact: true }).waitFor();
-        assert.equal(await page.locator('select').inputValue(), lang);
-        const sourceButtons = page.locator('button[aria-expanded]');
-        assert.equal(await sourceButtons.count(), mode === 'followup' ? 2 : mode ? 1 : 0);
-        if (mode) assert(await page.getByRole('button', { name: words.clear, exact: true }).isEnabled());
+        await page.locator('.app-header .note-count').filter({ hasText: words.count }).waitFor();
+        assert.equal(await page.locator('select.language-select').inputValue(), lang);
+        assert.equal((await page.locator('button.note-limit').innerText()).trim(), words.limit);
+        assert(await page.locator('button.composer-settings').isVisible());
+        assert(await page.locator('textarea').isEditable());
+        const turns = mode === 'followup' ? 2 : mode ? 1 : 0;
+        if (mode) await page.locator('.chat-answer').last().waitFor();
+        assert.equal(await page.locator('.examples button').count(), mode ? 0 : 3);
+        assert.equal(await page.locator('.chat-question').count(), turns);
+        assert.equal(await page.locator('.chat-answer').count(), turns);
+        assert.equal(await page.locator('.chat-answer button.usage-button').count(), turns);
+        if (mode) assert(await page.getByRole('button', { name: words.newChat, exact: true }).isEnabled());
+        const passages = await page.locator('.source-row .source-section, .source-row p').allTextContents();
+        assert.equal(passages.length, mode === 'followup' ? 6 : mode ? 4 : 0);
+        for (const passage of passages) assert.match(passage, sampleLanguage[lang], lang + '/' + mode);
         if (mode === 'tag') {
-          await sourceButtons.click();
-          await page.getByText('00_Demo_Index.md', { exact: true }).waitFor();
+          const citation = page.locator('button.citation').first();
+          await citation.click();
+          const source = page.locator('.chat-answer details.source-row[open]');
+          await source.waitFor();
+          assert.equal(await citation.getAttribute('aria-controls'), await source.getAttribute('id'));
+          assert.match(await source.locator('summary').innerText(), /00_Demo_Index\.md/);
           await page.mouse.move(0, 0);
         }
         if (mode === 'cache') await page.getByText(words.cached, { exact: true }).waitFor();
         await page.evaluate(() => document.fonts.ready);
+        // Fit the entire conversation, including any expanded evidence, without cropping the composer.
+        if (mode) {
+          const extra = await page.locator('.conversation').evaluate(el => el.scrollHeight - el.clientHeight);
+          if (extra > 0) await page.setViewportSize({ width: 980, height: page.viewportSize().height + extra + 8 });
+        }
         const layout = await page.evaluate(() => {
-          const controls = Array.from(document.querySelectorAll('button, input, select, textarea'));
+          const controls = Array.from(document.querySelectorAll('button, input, select, textarea, summary'));
           return {
             horizontalOverflow: document.documentElement.scrollWidth > innerWidth,
             clippedControls: controls.some(el => {
               const r = el.getBoundingClientRect();
               return r.width && (r.left < 0 || r.right > innerWidth + 1 || r.top < 0 || r.bottom > innerHeight + 1);
             }),
-            clippedConversation: Array.from(document.querySelectorAll('.overflow-y-auto'))
+            clippedConversation: Array.from(document.querySelectorAll('.conversation'))
               .some(el => el.scrollHeight > el.clientHeight + 1),
           };
         });

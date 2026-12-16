@@ -1,70 +1,119 @@
-import { useRef, useEffect } from 'react';
-import type { ResponseLanguage } from '../types';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import {
+  ArrowUp, ArrowUpLeft, ChevronDown, Files, Hash, LoaderCircle,
+  MessageSquareText, SlidersHorizontal,
+} from 'lucide-react';
+import { copy } from '../copy';
+import { ComposerDialog, type Options, type Panel } from './ComposerDialog';
 
-interface Props {
-  onSend: (text: string) => void;
+interface Props extends Options {
+  home: boolean;
   disabled: boolean;
-  responseLanguage: ResponseLanguage;
+  onSend: (text: string) => void;
 }
 
-const PLACEHOLDERS: Record<ResponseLanguage, string> = {
-  auto: '#DemoRAG Ask in Korean, English, or Japanese',
-  ko: '#DemoRAG 프로젝트 요약',
-  en: '#DemoRAG Summarize this project',
-  ja: '#DemoRAG このプロジェクトを要約',
-};
+export function ChatInput({ home, onSend, disabled, ...options }: Props) {
+  const { language, settings } = options;
+  const t = copy[language];
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  const [draft, setDraft] = useState('');
+  const [panel, setPanel] = useState<Panel | null>(null);
+  const placeholder = home ? t.ask : t.followup;
+  const tooLong = draft.trim().length > 4000;
 
-export function ChatInput({ onSend, disabled, responseLanguage }: Props) {
-  const ref = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => {
+    const el = textarea.current;
+    if (!el || CSS.supports('field-sizing', 'content')) return;
+    el.style.height = 'auto';
+    el.style.height = `${el.scrollHeight}px`;
+  }, [draft]);
 
   useEffect(() => {
-    if (!disabled) ref.current?.focus();
+    if (!disabled && window.matchMedia('(pointer: fine)').matches && document.activeElement === document.body) {
+      textarea.current?.focus({ preventScroll: true });
+    }
   }, [disabled]);
 
-  const resize = () => {
-    const el = ref.current;
-    if (!el) return;
-    el.style.height = 'auto';
-    el.style.height = `${Math.min(el.scrollHeight, 160)}px`;
-  };
+  function fill(text: string) {
+    setDraft(text);
+    requestAnimationFrame(() => {
+      const el = textarea.current;
+      if (!el) return;
+      el.focus();
+      el.setSelectionRange(text.length, text.length);
+    });
+  }
 
-  const submit = () => {
-    const text = ref.current?.value.trim();
-    if (!text || disabled) return;
+  function addTag(tag: string) {
+    const exists = draft.match(/#[\p{L}\p{N}_]+/gu)?.includes('#' + tag);
+    fill(exists ? draft : `#${tag} ${draft}`);
+  }
+
+  function chooseExample(prompt: string) {
+    if (draft.trim() && !t.questions.includes(draft) && !window.confirm(t.replaceDraft)) return;
+    fill(prompt);
+  }
+
+  function submit() {
+    const text = draft.trim();
+    if (!text || tooLong || disabled) return;
     onSend(text);
-    ref.current!.value = '';
-    ref.current!.style.height = 'auto';
-  };
+    setDraft('');
+  }
 
   return (
-    <div className="flex items-end gap-2 px-4 py-3 border-t border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-      <textarea
-        ref={ref}
-        rows={1}
-        disabled={disabled}
-        placeholder={PLACEHOLDERS[responseLanguage]}
-        className="flex-1 resize-none rounded-2xl border border-gray-300 dark:border-gray-600 bg-white dark:bg-gray-800 text-gray-900 dark:text-gray-100 placeholder-gray-400 px-4 py-2.5 text-sm leading-relaxed outline-none focus:border-violet-500 dark:focus:border-violet-400 transition-colors disabled:opacity-50"
-        onInput={resize}
-        onKeyDown={(e) => {
-          if (e.key === 'Enter' && !e.shiftKey) {
+    <div className="column compose-area">
+      {home && <h1>{t.heading}</h1>}
+      <div className="composer">
+        <textarea
+          ref={textarea} rows={1} disabled={disabled}
+          aria-label={placeholder} placeholder={placeholder}
+          value={draft} onChange={e => setDraft(e.target.value)}
+          onKeyDown={e => {
+            if (e.key !== 'Enter' || e.shiftKey || e.nativeEvent.isComposing || e.nativeEvent.keyCode === 229) return;
             e.preventDefault();
             submit();
-          }
-        }}
-      />
-      <button
-        onClick={submit}
-        disabled={disabled}
-        className="w-10 h-10 rounded-full bg-gradient-to-br from-violet-500 to-purple-700 text-white flex items-center justify-center shrink-0 hover:opacity-90 active:scale-95 transition disabled:opacity-40 disabled:cursor-not-allowed"
-      >
-        {disabled ? (
-          <span className="w-4 h-4 border-2 border-white border-t-transparent rounded-full animate-spin" />
-        ) : (
-          <svg viewBox="0 0 24 24" fill="currentColor" className="w-4 h-4 translate-x-0.5">
-            <path d="M2.01 21L23 12 2.01 3 2 10l15 2-15 2z" />
-          </svg>
-        )}
-      </button>
+          }}
+        />
+        {tooLong && <p role="alert">{t.tooLong}</p>}
+        <div className="composer-tools">
+          <button className="insert-tag" disabled={disabled} onClick={() => setPanel('tag')} title={t.addTag}>
+            <Hash size={17} />{t.tag}
+          </button>
+          <button className="note-limit" onClick={() => setPanel('limit')} title={t.limitTitle}>
+            <Files size={16} />{t.limit(settings.topK)}<ChevronDown size={14} />
+          </button>
+          <button
+            className="composer-settings" onClick={() => setPanel('settings')}
+            aria-label={t.settings} title={t.settings}
+          >
+            <SlidersHorizontal size={17} />
+          </button>
+          <button
+            className="send" onClick={submit} disabled={disabled || !draft.trim() || tooLong}
+            aria-label={disabled ? t.sending : t.send} title={disabled ? t.sending : t.send}
+          >
+            {disabled ? <LoaderCircle size={20} className="motion-safe:animate-spin" /> : <ArrowUp size={21} />}
+          </button>
+        </div>
+      </div>
+      {home && (
+        <section className="examples">
+          <h2>{t.examples}</h2>
+          {t.questions.map(prompt => (
+            <button key={prompt} onClick={() => chooseExample(prompt)}>
+              <MessageSquareText size={17} />
+              <span>{prompt.split(/(#[^\s]+)/).map((part, i) =>
+                part.startsWith('#') ? <strong key={i}>{part}</strong> : part,
+              )}</span>
+              <ArrowUpLeft size={17} />
+            </button>
+          ))}
+        </section>
+      )}
+      {panel && (
+        <ComposerDialog {...options} panel={panel} addTag={addTag} dismiss={() => setPanel(null)} />
+      )}
     </div>
   );
 }

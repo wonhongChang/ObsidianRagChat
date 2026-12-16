@@ -1,75 +1,32 @@
-import { useState } from 'react';
-import type { ResponseLanguage, Source } from '../types';
+import { ChevronDown, FileText } from 'lucide-react';
+import type { Language, Source } from '../types';
 
 interface Props {
   sources: Source[];
-  responseLanguage: ResponseLanguage;
+  sourceId: string;
+  language: Language;
 }
 
-const COPY = {
-  auto: { sources: (count: number) => `출처 ${count}개` },
-  ko: { sources: (count: number) => `출처 ${count}개` },
-  en: { sources: (count: number) => `${count} sources` },
-  ja: { sources: (count: number) => `出典 ${count}件` },
-} satisfies Record<ResponseLanguage, {
-  sources: (count: number) => string;
-}>;
-
-export function SourceList({ sources, responseLanguage }: Props) {
-  const [open, setOpen] = useState(false);
-  const copy = COPY[responseLanguage];
-
+export function SourceList({ sources, sourceId, language }: Props) {
+  const title = { ko: '출처', en: sources.length === 1 ? 'Source' : 'Sources', ja: '出典' }[language];
   return (
-    <div className="mt-2 w-full rounded-lg border border-violet-200 bg-violet-50 text-sm dark:border-violet-900 dark:bg-violet-950/30">
-      <button
-        onClick={() => setOpen((v) => !v)}
-        aria-expanded={open}
-        className="flex w-full items-center gap-2 rounded-lg px-3 py-2 text-violet-700 transition-colors hover:bg-violet-100 dark:text-violet-300 dark:hover:bg-violet-900/30"
-      >
-        <span className="text-xs transition-transform duration-200" style={{ transform: open ? 'rotate(180deg)' : 'rotate(0deg)' }}>▼</span>
-        <span className="font-medium">{copy.sources(sources.length)}</span>
-      </button>
-
-      {open && (
-        <div className="px-3 pb-3 flex flex-col gap-2">
-          {sources.map((src, i) => (
-            <div key={`${src.filename}-${i}`} className="rounded-md border-l-4 border-violet-500 bg-white px-3 py-2 dark:bg-gray-800">
-              <div className="flex items-start justify-between gap-3">
-                <div className="min-w-0">
-                  <div className="truncate font-medium text-gray-800 dark:text-gray-200">
-                    {src.filename}
-                  </div>
-                  {src.section && (
-                    <div className="mt-0.5 truncate text-xs text-gray-500 dark:text-gray-400">
-                      {src.section}
-                    </div>
-                  )}
-                </div>
-                <span className="shrink-0 text-xs text-gray-400">
-                  #{i + 1}
-                </span>
-              </div>
-              {src.tags && src.tags.length > 0 && (
-                <div className="flex flex-wrap gap-1 mt-1">
-                  {src.tags.map((tag) => (
-                    <span
-                      key={tag}
-                      className="px-2 py-0.5 rounded-full bg-violet-100 dark:bg-violet-900 text-violet-700 dark:text-violet-300 text-xs"
-                    >
-                      #{tag}
-                    </span>
-                  ))}
-                </div>
-              )}
-              {src.text && (
-                <p className="mt-2 line-clamp-2 text-xs leading-relaxed text-gray-500 dark:text-gray-400">
-                  {src.text}
-                </p>
-              )}
-            </div>
-          ))}
-        </div>
-      )}
-    </div>
+    <section className="answer-sources">
+      <h3>{title} <span>{sources.length}</span></h3>
+      {sources.map((src, index) => (
+        <details key={index} id={`${sourceId}-${index + 1}`} className="source-row">
+          <summary>
+            <span className="source-number">[{index + 1}]</span>
+            <FileText size={17} aria-hidden="true" />
+            <span className="source-filename">{src.filename}</span>
+            {src.section && <span className="source-section">{src.section}</span>}
+            <ChevronDown size={16} aria-hidden="true" />
+          </summary>
+          {src.tags?.length > 0 && (
+            <div className="source-tags">{src.tags.map(tag => <span key={tag}>#{tag}</span>)}</div>
+          )}
+          {src.text && <p>{src.text}</p>}
+        </details>
+      ))}
+    </section>
   );
 }

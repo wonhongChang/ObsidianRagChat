@@ -1,101 +1,129 @@
-import { useEffect, useState } from 'react';
+import { lazy, Suspense, useEffect, useLayoutEffect, useState } from 'react';
+import { BookOpenText, ChevronDown, Languages, LoaderCircle, SquarePen } from 'lucide-react';
 import { useChatStore } from './hooks/useChat';
-import { MessageList } from './components/MessageList';
 import { ChatInput } from './components/ChatInput';
-import { SettingsBar } from './components/SettingsBar';
+import { copy } from './copy';
 import { getDemoConversation } from './demoConversations';
-import type { ChatSettings, ResponseLanguage } from './types';
+import type { ChatSettings, Language, ResponseLanguage, Theme } from './types';
 
-const DEFAULT_SETTINGS: ChatSettings = {
+const MessageList = lazy(() => import('./components/MessageList'));
+const languages = { ko: '한국어', en: 'English', ja: '日本語' };
+const isLanguage = (s: string | null): s is Language => !!s && Object.hasOwn(languages, s);
+const locale = navigator.language.split('-')[0];
+const browserLanguage = isLanguage(locale) ? locale : 'en';
+const params = new URLSearchParams(window.location.search);
+const lang = params.get('lang');
+const initialSettings: ChatSettings = {
   topK: 5,
   ignoreTokenLimit: false,
-  responseLanguage: 'auto',
+  responseLanguage: isLanguage(lang) ? lang : 'auto',
 };
+const demo = getDemoConversation(params.get('demo'), isLanguage(lang) ? lang : browserLanguage);
 
-const RESPONSE_LANGUAGES = ['auto', 'ko', 'en', 'ja'] satisfies ResponseLanguage[];
-const INITIAL_SEARCH_PARAMS = new URLSearchParams(window.location.search);
-
-function getInitialSettings(): ChatSettings {
-  const lang = INITIAL_SEARCH_PARAMS.get('lang');
-  const responseLanguage = RESPONSE_LANGUAGES.includes(lang as ResponseLanguage)
-    ? (lang as ResponseLanguage)
-    : DEFAULT_SETTINGS.responseLanguage;
-
-  return { ...DEFAULT_SETTINGS, responseLanguage };
+function initialTheme(): Theme {
+  try {
+    const saved = localStorage.getItem('theme');
+    if (saved === 'dark' || saved === 'light') return saved;
+  } catch { /* Storage may be disabled. */ }
+  return 'system';
 }
 
-const INITIAL_SETTINGS = getInitialSettings();
-const INITIAL_DEMO_MESSAGES = getDemoConversation(INITIAL_SEARCH_PARAMS.get('demo'), INITIAL_SETTINGS.responseLanguage);
-
-const NOTE_COUNT_COPY: Record<ResponseLanguage, (count: number) => string> = {
-  auto: (count) => `${count}개 노트 검색 가능`,
-  ko: (count) => `${count}개 노트 검색 가능`,
-  en: (count) => `${count} notes indexed`,
-  ja: (count) => `${count}件のノートを検索可能`,
-};
-
 export default function App() {
-  const {
-    messages,
-    isStreaming,
-    notesCount,
-    sendMessage,
-    clearMessages,
-    loadDemoMessages,
-    loadNotesCount,
-  } = useChatStore();
-  const [settings, setSettings] = useState<ChatSettings>(INITIAL_SETTINGS);
+  const { messages, isStreaming, notesCount, sendMessage, clearMessages, loadDemoMessages, loadNotesCount } = useChatStore();
+  const [settings, setSettings] = useState(initialSettings);
+  const [theme, setTheme] = useState(initialTheme);
+  const language = settings.responseLanguage === 'auto' ? browserLanguage : settings.responseLanguage;
+  const t = copy[language];
+  const home = messages.length === 0;
+  const maxNotes = Math.min(notesCount || 50, 50);
+  const effectiveSettings = { ...settings, topK: Math.min(settings.topK, maxNotes) };
 
   useEffect(() => {
     loadNotesCount();
-    if (INITIAL_DEMO_MESSAGES) loadDemoMessages(INITIAL_DEMO_MESSAGES);
+    if (demo) loadDemoMessages(demo);
   }, [loadDemoMessages, loadNotesCount]);
 
-  const handleClear = () => {
-    if (messages.length === 0) return;
-    if (confirm('대화 내역을 모두 삭제하시겠습니까?')) clearMessages();
-  };
+  useLayoutEffect(() => {
+    document.documentElement.lang = language;
+  }, [language]);
+
+  useLayoutEffect(() => {
+    const system = window.matchMedia('(prefers-color-scheme: dark)');
+    const apply = () => document.documentElement.classList.toggle(
+      'dark', theme === 'system' ? system.matches : theme === 'dark',
+    );
+    apply();
+    system.addEventListener('change', apply);
+    return () => system.removeEventListener('change', apply);
+  }, [theme]);
+
+  function changeTheme(next: Theme) {
+    setTheme(next);
+    try { localStorage.setItem('theme', next); } catch { /* Session only. */ }
+  }
+
+  function changeLanguage(next: ResponseLanguage) {
+    setSettings({ ...settings, responseLanguage: next });
+    // Only replace a pristine example, never a conversation containing user messages.
+    if (!home && messages.every(message => message.id.startsWith('demo-'))) {
+      const example = getDemoConversation(params.get('demo'), next === 'auto' ? browserLanguage : next);
+      if (example) loadDemoMessages(example);
+    }
+  }
+
+  function newChat() {
+    if (isStreaming || !window.confirm(t.confirm)) return;
+    clearMessages();
+    const url = new URL(window.location.href);
+    url.searchParams.delete('demo');
+    window.history.replaceState(null, '', url);
+  }
 
   return (
-    <div className="min-h-screen bg-gradient-to-br from-violet-50 to-purple-100 dark:from-gray-950 dark:to-gray-900 flex items-center justify-center p-4">
-      <div className="w-full max-w-3xl h-[calc(100vh-2rem)] flex flex-col rounded-2xl shadow-2xl overflow-hidden bg-white dark:bg-gray-900 border border-gray-200 dark:border-gray-700">
-        {/* 헤더 */}
-        <div className="flex items-center gap-3 px-5 py-3 border-b border-gray-200 dark:border-gray-700 bg-white dark:bg-gray-900">
-          <div className="w-8 h-8 rounded-full bg-gradient-to-br from-violet-500 to-purple-700 flex items-center justify-center text-white text-sm font-bold">
-            🧠
-          </div>
-          <div>
-            <h1 className="text-sm font-semibold text-gray-900 dark:text-gray-100">Obsidian RAG Chat</h1>
-            {notesCount > 0 && (
-              <p className="text-xs text-gray-400">{NOTE_COUNT_COPY[settings.responseLanguage](notesCount)}</p>
-            )}
-          </div>
+    <div className="app">
+      <header className="app-header">
+        <div className="brand"><BookOpenText size={25} />Obsidian RAG Chat</div>
+        <div className="header-tools">
+          {notesCount !== null && <span className="note-count">{t.count(notesCount)}</span>}
+          <label className="language" title={t.language}>
+            <Languages size={17} />
+            <span>{settings.responseLanguage === 'auto' ? t.auto : languages[language]}</span>
+            <ChevronDown size={15} />
+            <select
+              className="language-select" aria-label={t.language}
+              value={settings.responseLanguage}
+              onChange={e => changeLanguage(e.target.value as ResponseLanguage)}
+            >
+              <option value="auto">{t.auto}</option>
+              {Object.entries(languages).map(([code, label]) => <option key={code} value={code}>{label}</option>)}
+            </select>
+          </label>
+          {!home && (
+            <button className="new-chat" title={t.newChat} aria-label={t.newChat} onClick={newChat} disabled={isStreaming}>
+              <SquarePen size={19} />
+            </button>
+          )}
         </div>
-
-        {/* 메시지 목록 */}
-        <MessageList
-          messages={messages}
-          onPromptSelect={(text) => sendMessage(text, settings)}
-          disabled={isStreaming}
-          responseLanguage={settings.responseLanguage}
-        />
-
-        {/* 설정 바 */}
-        <SettingsBar
-          settings={settings}
-          onChange={setSettings}
-          notesCount={notesCount}
-          onClear={handleClear}
-          canClear={messages.length > 0}
-        />
-
-        {/* 입력 */}
+      </header>
+      <main className={home ? 'home' : 'chat'}>
+        {!home && (
+          <Suspense fallback={
+            <div className="conversation grid place-items-center" aria-busy="true">
+              <LoaderCircle className="motion-safe:animate-spin" />
+            </div>
+          }>
+            <MessageList messages={messages} language={language} />
+          </Suspense>
+        )}
         <ChatInput
-          onSend={(text) => sendMessage(text, settings)}
-          disabled={isStreaming}
-          responseLanguage={settings.responseLanguage}
+          key={home ? 'home' : 'chat'}
+          home={home} language={language} disabled={isStreaming}
+          settings={effectiveSettings} onSettings={setSettings}
+          maxNotes={maxNotes} notesCount={notesCount}
+          theme={theme} onTheme={changeTheme}
+          onSend={text => sendMessage(text, effectiveSettings)}
         />
-      </div>
+      </main>
     </div>
   );
 }

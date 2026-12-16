@@ -6,7 +6,7 @@ import type { ApiMessage, ChatSettings, Message, Source, TokenUsage } from '../t
 interface ChatStore {
   messages: Message[];
   isStreaming: boolean;
-  notesCount: number;
+  notesCount: number | null;
   sendMessage: (query: string, settings: ChatSettings) => Promise<void>;
   clearMessages: () => void;
   loadDemoMessages: (messages: Message[]) => void;
@@ -16,23 +16,25 @@ interface ChatStore {
 export const useChatStore = create<ChatStore>((set, get) => ({
   messages: [],
   isStreaming: false,
-  notesCount: 0,
+  notesCount: null,
 
   async loadNotesCount() {
     try {
       const res = await fetch('/api/notes/count');
       const data = await res.json();
-      if (data.success) set({ notesCount: data.count });
+      if (res.ok && data.success) set({ notesCount: data.count });
     } catch {
-      // 실패 시 0 유지
+      // Unavailable and empty are different states.
     }
   },
 
   async sendMessage(query, settings) {
-    const { messages } = get();
+    const { messages, isStreaming } = get();
+    if (isStreaming) return;
 
     // API 전송용 — UI 전용 필드 제거
     const apiHistory: ApiMessage[] = messages
+      .filter((m, i) => !m.error && !messages[i + 1]?.error)
       .map(({ role, content }) => ({ role, content }))
       .slice(-15);
 
@@ -93,11 +95,11 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         }));
       }
       if (!completed) throw new Error('Incomplete answer');
-    } catch (err) {
+    } catch {
       set((s) => ({
         messages: s.messages.map((m) =>
           m.id === assistantId
-            ? { ...m, content: `오류가 발생했습니다: ${(err as Error).message}`, streaming: false }
+            ? { ...m, content: '', error: true, streaming: false, sources: undefined }
             : m,
         ),
       }));
