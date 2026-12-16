@@ -5,11 +5,11 @@ from elasticsearch import NotFoundError
 
 
 def test_lexical_query_preserves_late_evidence_and_filename_boost(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from rag.context import note_context
     from search import document_index
     monkeypatch.delenv("OPENAI_EMBEDDING_API_KEY")
-    monkeypatch.setattr(generator, "embed_texts", Mock(side_effect=AssertionError("embedding called")))
+    monkeypatch.setattr(note_search, "embed_texts", Mock(side_effect=AssertionError("embedding called")))
     fragments = ["Renew at the counter.", "The exam lasts 80 minutes."]
     hit = {"_id": "file", "_score": 6.5, "_source": {
         "path": "guide.md", "hash": "example", "filename": "EX-204.md", "tags": ["Study"],
@@ -17,7 +17,7 @@ def test_lexical_query_preserves_late_evidence_and_filename_boost(services, monk
     }, "highlight": {"text": [*fragments, fragments[0]]}}
     search = Mock(return_value={"hits": {"hits": [hit, hit]}})
     monkeypatch.setattr(document_index.es, "search", search)
-    results = generator.search_relevant_notes("#Study EX-204 renewal", limit=2, filter_tags=["Study"])
+    results = note_search.search_relevant_notes("#Study EX-204 renewal", limit=2, filter_tags=["Study"])
     assert len(results) == 1
     assert results[0].id == "guide.md" and results[0].payload["chunk_text"] == fragments[0]
     assert note_context(results[0].payload) == "\n\n".join(fragments)
@@ -45,6 +45,19 @@ def test_absent_es_index_is_empty_but_error_is_not_suppressed(services, monkeypa
     search.side_effect = RuntimeError("ES unavailable")
     with pytest.raises(RuntimeError, match="ES unavailable"):
         document_index.search_lexical_notes("#tag", 1, ["tag"])
+
+
+@pytest.mark.parametrize("failure", [{"timed_out": True}, {"_shards": {"failed": 1}}])
+@pytest.mark.parametrize("has_hit", [False, True], ids=["empty", "partial-hit"])
+def test_incomplete_lexical_search_is_neither_empty_nor_usable(services, monkeypatch, failure, has_hit):
+    from search import document_index
+
+    hit = {"_source": {"path": "note.md", "text": "Example passage."}}
+    search = Mock(return_value={**failure, "hits": {"hits": [hit] if has_hit else []}})
+    monkeypatch.setattr(document_index.es, "search", search)
+    with pytest.raises(RuntimeError, match="Incomplete Elasticsearch"):
+        document_index.search_lexical_notes("example", 1)
+    assert search.call_args.kwargs["allow_partial_search_results"] is False
 
 
 def test_only_explicit_embedding_key_reaches_sdk(monkeypatch):

@@ -119,12 +119,9 @@ def test_all_answer_paths_include_retrieved_evidence(services, monkeypatch, stre
               SimpleNamespace(type="response.completed", response=response)]
     create = Mock(return_value=iter(events) if streaming else response)
     monkeypatch.setattr(generator.openai_client.responses, "create", create)
-    if followup:
-        function = generator.generate_followup_stream if streaming else generator.generate_followup_answer
-        result = function("What is the code?", [{"role": "user", "content": "Recovery"}])
-    else:
-        function = generator.generate_answer_stream if streaming else generator.generate_answer_with_rag
-        result = function("What is the code?")
+    function = generator.generate_answer_stream if streaming else generator.generate_answer_with_rag
+    history = [{"role": "user", "content": "Recovery"}] if followup else []
+    result = function("What is the code?", history=history)
     if streaming:
         list(result)
     messages = create.call_args.kwargs["input"]
@@ -133,3 +130,60 @@ def test_all_answer_paths_include_retrieved_evidence(services, monkeypatch, stre
     assert "Recovery needs two approvals." in messages[-1]["content"]
     assert "Limit: 10\n\n## Retention" in messages[-1]["content"]
     assert "Limit: 100 days" in messages[-1]["content"]
+
+
+@pytest.mark.parametrize("method", ["lexical", "hybrid"])
+@pytest.mark.parametrize("followup", [False, True])
+def test_trace_matches_answer_input_not_preview_or_history(services, monkeypatch, method, followup):
+    from rag import generator
+
+    first = "前" * 501 + " Answer: delta."
+    body = first + "\n\nOther fact.\n\nNearby."
+    hit = SimpleNamespace(id="A", score=0.9, payload={
+        "filename": "file.md", "tags": ["demo"], "path": "folder/file.md", "hash": "rev",
+        "chunk_text": first, "parent_text": "Nearby.", "retrieval_method": method,
+        "retrieved_chunks": [{"text": first, "id": "p1"}, {"text": first, "id": "duplicate"},
+                             {"text": "Other fact.", "id": "p2"}],
+    })
+    if method == "hybrid":
+        hit.payload["chunk_version"] = 3
+    other = SimpleNamespace(id="B", score=0.8, payload={"filename": "b.md", "text": "Other fact."})
+    search = Mock(return_value=[hit, hit, other])
+    monkeypatch.setattr(generator, "search_relevant_notes", search)
+    monkeypatch.setattr(generator, "_rewrite_query_standalone", lambda *args: "Standalone search")
+    history = [{"role": "assistant", "content": "Not a source."}] if followup else []
+    args = ("What is the answer?", history, 3, False, "en", generator.CHAT_MODEL)
+    trace = []
+    messages, sources = generator._answer_input(*args, trace=trace)
+    assert (messages, sources) == generator._answer_input(*args)
+    assert search.call_args.args[0] == ("Standalone search" if followup else args[0])
+    assert [s.source_id for s in trace] == [s["id"] for s in sources] == [1, 2]
+    assert "delta" not in sources[0]["text"]
+    assert [s.text for s in trace] == [body, "Other fact."]
+    assert messages[-1]["content"] == (
+        f"관련 노트:\n\n[노트 1: file.md]\n태그: #demo\n{body}\n\n"
+        "[노트 2: b.md]\n태그: 없음\nOther fact.\n\n\n\n질문: What is the answer?"
+    )
+    note = trace[0]
+    assert (note.path, note.document_hash, note.chunk_version) == ("folder/file.md", "rev", hit.payload.get("chunk_version"))
+    assert not note.truncated and not trace[1].spans
+    assert [body[s.start:s.end] for s in note.spans] == [first, "Other fact."]
+    assert [s.chunk_id for s in note.spans] == (["p1", "p2"] if method == "hybrid" else [None, None])
+    assert [s.excerpt_id for s in note.spans] == (["p1", "p2"] if method == "lexical" else [None, None])
+    assert "folder/file.md" not in str(sources) + repr(trace)
+    search.return_value = []
+    assert generator._answer_input(*args, trace=trace)[1] == trace == []
+
+
+def test_trace_excludes_generated_lookup_but_includes_source_table(services, monkeypatch):
+    from rag import generator
+
+    anchor = "운영 설정표에서 RenderLag 기본값은 14 ms이다."
+    table = "Active defaults:\n| staging | RenderLag | 4 ms |"
+    hits = [SimpleNamespace(id=i, score=.7, payload={"text": text}) for i, text in enumerate([table, anchor])]
+    monkeypatch.setattr(generator, "search_relevant_notes", lambda *a, **kw: hits)
+    query = "#Ops Compare production and staging RenderLag defaults"
+    trace = []
+    messages, _ = generator._answer_input(query, None, 5, False, "en", generator.CHAT_MODEL, trace=trace)
+    assert "Default lookup" in messages[-1]["content"]
+    assert [(s.source_id, s.text) for s in trace] == [(1, table), (2, anchor)]

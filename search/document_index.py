@@ -28,18 +28,23 @@ def _tag_variants(tags):
     return sorted({variant for tag in tags for variant in (tag, tag.lower()) if variant})
 
 
+def _search(kind, **options):
+    response = es.search(index=INDEX_NAME, allow_partial_search_results=False, **options)
+    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
+        raise RuntimeError(f"Incomplete Elasticsearch {kind} search")
+    return response
+
+
 def _metadata_pages(query, fields):
     """The path keyword is also our document ID, so it uniquely orders pages."""
     cursor = None
     seen = 0
     while True:
-        response = es.search(
-            index=INDEX_NAME, query=query, _source=fields, size=METADATA_PAGE_SIZE,
-            sort=[{"path": "asc"}], allow_partial_search_results=False,
+        response = _search(
+            "metadata", query=query, _source=fields, size=METADATA_PAGE_SIZE,
+            sort=[{"path": "asc"}],
             **({"search_after": cursor} if cursor else {}),
         )
-        if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-            raise RuntimeError("Incomplete Elasticsearch metadata search")
         hits = response["hits"]["hits"]
         total = response["hits"].get("total", {})
         seen += len(hits)
@@ -90,13 +95,10 @@ def body_leader(query: str) -> tuple[str, str] | None:
     # ES can simplify a single-term match and bypass minimum_should_match.
     if len(set(re.findall(r"\w+", query.casefold()))) < 2:
         return None
-    response = es.search(
-        index=INDEX_NAME, query={"match": {"text": {"query": query, "minimum_should_match": 2}}},
+    response = _search(
+        "body", query={"match": {"text": {"query": query, "minimum_should_match": 2}}},
         size=2, _source=["path", "hash"], sort=[{"_score": "desc"}, {"path": "asc"}],
-        allow_partial_search_results=False,
     )
-    if response.get("timed_out") or response.get("_shards", {}).get("failed"):
-        raise RuntimeError("Incomplete Elasticsearch body search")
     hits = response["hits"]["hits"]
     if not hits:
         return None
@@ -127,8 +129,8 @@ def search_lexical_notes(query: str, limit: int, filter_tags=None):
             "query": terms, "fields": ["filename^3", "text"],
         }}]
     try:
-        response = es.search(
-            index=INDEX_NAME, query={"bool": conditions}, size=min(limit * 3, 1000),
+        response = _search(
+            "lexical", query={"bool": conditions}, size=min(limit * 3, 1000),
             source_includes=["path", "filename", "tags", "hash", "text"],
             highlight={
                 "pre_tags": [""], "post_tags": [""], "order": "score",
@@ -221,23 +223,6 @@ def ensure_index_exists():
             }
         )
         print(f"✅ Elasticsearch 인덱스 '{INDEX_NAME}' 생성 완료")
-
-def index_document(doc):
-    """문서 인덱싱"""
-    ensure_index_exists()
-
-    es.index(
-        index=INDEX_NAME,
-        id=doc["path"],  # path를 고유 ID로 사용
-        document={
-            "path": doc["path"],
-            "filename": doc["filename"],
-            "text": doc["text"],
-            "tags": doc["tags"],
-            "mtime": int(doc["mtime"] * 1000),  # 초 → 밀리초 변환
-            "hash": doc["hash"]
-        }
-    )
 
 def index_documents_bulk(documents):
     """여러 문서를 한번에 인덱싱"""

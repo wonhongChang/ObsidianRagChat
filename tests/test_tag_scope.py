@@ -6,13 +6,13 @@ from qdrant_client.models import PointStruct
 
 @pytest.fixture
 def tag_search(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     search = Mock()
     monkeypatch.setattr(document_index.es, "search", search)
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
-    return generator.search_relevant_notes, search
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
+    return note_search.search_relevant_notes, search
 
 
 def seed(services, search, rows):
@@ -95,9 +95,9 @@ def scope_page(start, stop, total):
 
 @pytest.mark.parametrize("batch_size,expected_calls", [(1000, 2), (10000, 1)])
 def test_later_tag_page_competes_on_global_score(services, tag_search, monkeypatch, batch_size, expected_calls):
-    from rag import generator
+    from search import notes as note_search
 
-    monkeypatch.setattr(generator, "TAG_BATCH_PATHS", batch_size, raising=False)
+    monkeypatch.setattr(note_search, "TAG_BATCH_PATHS", batch_size, raising=False)
     retrieve, search = tag_search
     seed(services, search, [
         ("folder/00000.md", "backup", 1., "first"),
@@ -120,19 +120,19 @@ def test_later_tag_page_competes_on_global_score(services, tag_search, monkeypat
 
 
 def test_tag_batches_bound_encoded_path_bytes(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
 
     paths = ["가.md", "a.md", "b.md"]
-    monkeypatch.setattr(generator, "TAG_BATCH_BYTES", 15, raising=False)
-    assert list(generator._path_batches(paths)) == [paths[:1], paths[1:]]
+    monkeypatch.setattr(note_search, "TAG_BATCH_BYTES", 15, raising=False)
+    assert list(note_search._path_batches(paths)) == [paths[:1], paths[1:]]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "shard", "stalled", "error"])
 def test_partial_tag_search_must_not_return_a_partial_winner(services, tag_search, failure, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
 
     # The first vector batch already produced a winner when page two fails.
-    monkeypatch.setattr(generator, "TAG_BATCH_PATHS", 500, raising=False)
+    monkeypatch.setattr(note_search, "TAG_BATCH_PATHS", 500, raising=False)
     retrieve, search = tag_search
     seed(services, search, [("folder/00000.md", "backup", 1., "first")])
     page = scope_page(0, 1000, 3000)

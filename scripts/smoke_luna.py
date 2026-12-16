@@ -21,13 +21,13 @@ def main():
     with patch.object(generator, "openai_client", client), patch.object(
         generator, "search_relevant_notes", return_value=[hit]
     ):
-        events = [json.loads(event.removeprefix("data: ")) for event in generator.generate_answer_stream(
+        events = list(generator.generate_answer_stream(
             "What label is on the test card?", top_k=1, response_language="en",
-        )]
+        ))
     deltas = [e["content"] for e in events if e["type"] == "token"]
     sources = [s["filename"] for e in events if e["type"] == "sources" for s in e["sources"]]
     if (not deltas or "AZURE-17" not in "".join(deltas) or sources != ["synthetic.md"]
-            or events[-1]["type"] != "done" or not events[-1]["usage"]):
+            or events[-1]["type"] != "done" or events[-1]["answer"] != "".join(deltas) or not events[-1]["usage"]):
         raise RuntimeError("Synthetic streaming smoke test failed (no retry)")
     print(json.dumps({"model": CHAT_MODEL, "synthetic_only": True, "token_events": len(deltas),
                       "completed": True, "usage": events[-1]["usage"]}))

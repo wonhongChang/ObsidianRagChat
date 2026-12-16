@@ -19,10 +19,10 @@ RANKS = {
 
 @pytest.fixture
 def retrieve(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(document_index.es, "search", Mock(return_value={"hits": {"hits": []}}))
     services.store.ensure_collection_exists(3)
 
@@ -40,7 +40,7 @@ def retrieve(services, monkeypatch):
             for path, ranks in files.items() for i in ranks
         ])
         query = "#ops retention" if tagged else "retention"
-        hits = generator.search_relevant_notes(query, limit=3, filter_tags=["ops"] if tagged else None)
+        hits = note_search.search_relevant_notes(query, limit=3, filter_tags=["ops"] if tagged else None)
         services.embed.assert_called_once_with([query])
         assert [hit.payload["path"] for hit in hits] == list(RANKS)
         for rank, hit in enumerate(hits, 1):
@@ -103,10 +103,10 @@ def assert_initial_evidence(second, third):
 @pytest.mark.parametrize("tagged", [False, True])
 @pytest.mark.parametrize("size", [8, 60])
 def test_supplement_reuses_dense_hits_without_another_lookup(services, monkeypatch, tagged, size):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(document_index, "tagged_paths", lambda tags: iter(["guide.md"]))
     monkeypatch.setattr(document_index, "filename_candidates", lambda terms: iter(()))
     services.store.ensure_collection_exists(3)
@@ -121,10 +121,11 @@ def test_supplement_reuses_dense_hits_without_another_lookup(services, monkeypat
     ])
     lookup = Mock(wraps=services.qdrant.query_points)
     monkeypatch.setattr(services.qdrant, "query_points", lookup)
-    docs = generator.search_relevant_notes(question, limit=1, filter_tags=["ops"] if tagged else None)
+    docs = note_search.search_relevant_notes(question, limit=1, filter_tags=["ops"] if tagged else None)
     services.embed.assert_called_once_with([question])
     lookup.assert_called_once()
-    context, sources, _ = generator._prepare_context(docs, 1, False)
+    from rag.generator import _prepare_context
+    context, sources, _ = _prepare_context(docs, 1, False)
     assert len(sources) == 1 and sources[0]["filename"] == "guide.md"
     assert all(f"Fact {i}." in context for i in range(5))
     assert detail in context and "Fact 5." not in context
@@ -132,11 +133,11 @@ def test_supplement_reuses_dense_hits_without_another_lookup(services, monkeypat
 
 @pytest.mark.parametrize("tagged", [False, True])
 def test_legacy_preambles_cannot_crowd_out_the_best_body(services, monkeypatch, tagged):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     services.store.ensure_collection_exists(3)
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     paths = [f"Atlas/{n}.md" for n in range(125)]
     monkeypatch.setattr(document_index, "tagged_paths", lambda tags: iter(paths))
     monkeypatch.setattr(document_index, "filename_candidates", lambda terms: (
@@ -156,7 +157,7 @@ def test_legacy_preambles_cannot_crowd_out_the_best_body(services, monkeypatch, 
             "path": "outside.md", "chunk_text": "Not eligible",
         }))
     services.qdrant.upsert(collection_name=services.store.COLLECTION_NAME, points=points)
-    results = generator.search_relevant_notes("Atlas", limit=2, filter_tags=["Ops"] if tagged else None)
+    results = note_search.search_relevant_notes("Atlas", limit=2, filter_tags=["Ops"] if tagged else None)
     assert [p.payload["path"] for p in results] == paths[-2:][::-1]
     assert all(p.payload["chunk_index"] == 1 for p in results)
     assert all(len(p.payload["retrieved_chunks"]) == 1 for p in results)

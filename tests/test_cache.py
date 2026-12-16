@@ -1,5 +1,4 @@
-import json
-from unittest.mock import Mock
+from unittest.mock import Mock, call
 
 import pytest
 import redis
@@ -30,7 +29,7 @@ def test_invalidation_only_deletes_rag_keys(monkeypatch):
     monkeypatch.setattr(cache, "redis_client", client)
     cache.clear_all_cache()
     client.scan_iter.assert_called_once_with(match="rag:*", count=500)
-    client.delete.assert_called_once_with("rag:old", "rag:v2:current")
+    assert client.delete.call_args_list == [call(cache.GENERATION_KEY), call("rag:old", "rag:v2:current")]
     client.flushdb.assert_not_called()
 
 
@@ -48,11 +47,9 @@ def test_api_still_returns_answer_when_redis_is_down(services, monkeypatch, stre
     events = [
         {"type": "token", "content": "Known answer"},
         {"type": "sources", "sources": []},
-        {"type": "done", "usage": {}, "elapsed_time": 0},
+        {"type": "done", "answer": result["answer"], "usage": {}, "elapsed_time": 0},
     ]
-    monkeypatch.setattr(app, "generate_answer_stream", lambda **kwargs: (
-        f"data: {json.dumps(event)}\n\n" for event in events
-    ))
+    monkeypatch.setattr(app, "generate_answer_stream", lambda **kwargs: iter(events))
     with TestClient(app.app) as client:
         response = client.post("/api/search/stream" if streaming else "/api/search", json={"query": "test"})
     assert response.status_code == 200
@@ -61,19 +58,18 @@ def test_api_still_returns_answer_when_redis_is_down(services, monkeypatch, stre
         assert '"type": "done"' in response.text
 
 
-def test_language_and_history_keep_distinct_cache_keys(services, monkeypatch):
-    import asyncio
-    import app
-    keys = []
-    monkeypatch.setattr(app, "get_cached_rag", lambda key: keys.append(key))
-    monkeypatch.setattr(app, "set_cached_rag", lambda *args: None)
-    monkeypatch.setattr(app, "is_independent_question", lambda *args: False)
-    monkeypatch.setattr(app, "generate_answer_with_rag", lambda **kwargs: {"answer": "ok"})
-    monkeypatch.setattr(app, "generate_followup_answer", lambda **kwargs: {"answer": "ok"})
-    for language, history in [
-        ("ko", []), ("ja", []),
-        ("ko", [{"role": "user", "content": "Topic A"}]),
-        ("ko", [{"role": "user", "content": "Topic B"}]),
-    ]:
-        asyncio.run(app.search(app.QueryRequest(query="same", response_language=language, history=history)))
-    assert len(set(keys)) == 4
+def test_generation_rotates_on_existing_sync_invalidation(monkeypatch):
+    from search import cache
+    data = {}
+    client = Mock()
+    client.get.side_effect = data.get
+    client.set.side_effect = lambda key, value, nx: data.setdefault(key, value)
+    client.scan_iter.side_effect = lambda **kw: iter(list(data))
+    client.delete.side_effect = lambda *keys: [data.pop(k) for k in keys]
+    monkeypatch.setattr(cache, "redis_client", client)
+    before = cache.cache_generation()
+    assert before and cache.cache_generation() == before
+    cache.clear_all_cache()
+    assert before != cache.cache_generation()
+    client.get.side_effect = redis.ConnectionError()
+    assert cache.cache_generation() is None

@@ -141,15 +141,15 @@ def test_global_overflow_drops_structured_before_prior_supplement(services):
 
 
 def test_tagged_search_reuses_original_dense_hits(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     hits = primary() + [hit(6, FUNCTION)]
     lookup = Mock(return_value=SimpleNamespace(points=hits))
     monkeypatch.setattr(services.qdrant, "query_points", lookup)
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(document_index, "tagged_paths", lambda tags: iter(["a.md"]))
-    doc, = generator.search_relevant_notes(QUESTION, limit=1, filter_tags=["guide"])
+    doc, = note_search.search_relevant_notes(QUESTION, limit=1, filter_tags=["guide"])
     services.embed.assert_called_once_with([QUESTION])
     lookup.assert_called_once()
     assert doc.payload["structured_evidence"] == FUNCTION

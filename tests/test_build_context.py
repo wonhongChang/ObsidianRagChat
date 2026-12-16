@@ -13,7 +13,7 @@ def test_build_context_only_includes_runtime_inputs(tmp_path):
     context.mkdir()
     shutil.copyfile(Path(__file__).resolve().parents[1] / ".dockerignore", context / ".dockerignore")
     allowed = {
-        "app.py", "sync_documents.py", "requirements.txt", "search/document_index.py",
+        "app.py", "sync_documents.py", "requirements.txt", "search/document_index.py", "search/notes.py",
         "rag/model_config.py", "embed/embedder.py", "scripts/smoke_luna.py",
         "frontend/src/App.tsx", "frontend/src/components/ChatInput.tsx",
         "frontend/src/types/index.ts", "frontend/src/index.css", "frontend/public/favicon.svg",

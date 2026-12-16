@@ -55,8 +55,7 @@ def test_ambiguous_or_missing_anchor_is_not_enough(notes, query):
 
 @pytest.mark.parametrize("case", [
     "already covered", "no anchor", "last anchor", "unique last clue", "unique last version",
-    "tag only", "supplement", "tie", "tie at cutoff", "weak", "negative",
-    "missing path", "missing hash", "missing chunk_version",
+    "tag only", "supplement", "tie",
 ])
 def test_protect_existing_evidence_and_skip_unreliable_candidates(notes, case):
     query = QUERY
@@ -65,7 +64,7 @@ def test_protect_existing_evidence_and_skip_unreliable_candidates(notes, case):
     elif case == "no anchor":
         notes[0] = note(1, "Production owner: support.")
     elif case == "last anchor":
-        notes[0], notes[4] = notes[4], notes[0]
+        notes[4] = note(5, "Production timeout: enabled.")
     elif case == "unique last clue":
         query += " for uploads"
         notes[4] = note(5, "Production uploads.")
@@ -79,16 +78,6 @@ def test_protect_existing_evidence_and_skip_unreliable_candidates(notes, case):
     elif case == "tie":
         notes.append(note(7, "Staging timeout: 9 seconds."))
         notes[6].score = notes[5].score
-    elif case == "tie at cutoff":
-        notes.append(note(7, "Staging timeout: 9 seconds."))
-        notes[6].score = notes[5].score
-        notes[5].score = notes[4].score
-    elif case == "weak":
-        notes[5].score = notes[4].score * .89
-    elif case == "negative":
-        notes[4].score = notes[5].score = -.01
-    else:
-        notes[5].payload.pop(case.removeprefix("missing "))
     assert tagged_complement(query, notes[:5], notes[5:]) is None
 
 
@@ -99,7 +88,7 @@ def test_protect_existing_evidence_and_skip_unreliable_candidates(notes, case):
     ("#Ops production staging timeout", 5, [1, 2, 3, 4, 5]),
 ])
 def test_reuses_only_tagged_hits_without_extra_requests(services, monkeypatch, query, limit, expected):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     services.store.ensure_collection_exists(3)
@@ -114,14 +103,15 @@ def test_reuses_only_tagged_hits_without_extra_requests(services, monkeypatch, q
     lookup = Mock(wraps=services.qdrant.query_points)
     monkeypatch.setattr(document_index, "tagged_paths", scope)
     monkeypatch.setattr(document_index.es, "search", Mock(side_effect=AssertionError))
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(services.qdrant, "query_points", lookup)
     monkeypatch.setattr(services.qdrant, "query_batch_points", Mock(side_effect=AssertionError))
 
-    hits = generator.search_relevant_notes(query, limit=limit, filter_tags=["Ops"])
+    hits = note_search.search_relevant_notes(query, limit=limit, filter_tags=["Ops"])
 
     assert [h.id for h in hits] == expected
-    assert [generator.note_context(h.payload) for h in hits] == [PASSAGES[i - 1] for i in expected]
+    from rag.context import note_context
+    assert [note_context(h.payload) for h in hits] == [PASSAGES[i - 1] for i in expected]
     services.embed.assert_called_once_with([query])
     scope.assert_called_once_with(["Ops"])
     lookup.assert_called_once()

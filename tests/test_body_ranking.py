@@ -98,7 +98,7 @@ def test_no_swap_for_top_results_stale_missing_or_title_only_hits(leader):
     ("lexical", 5, 7, [], 0),
 ])
 def test_body_lookup_scope_and_fallback(services, monkeypatch, mode, limit, count, expected, lookups):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     if mode == "lexical":
@@ -115,10 +115,10 @@ def test_body_lookup_scope_and_fallback(services, monkeypatch, mode, limit, coun
     monkeypatch.setattr(document_index, "filename_candidates", titles)
     monkeypatch.setattr(document_index, "tagged_paths", lambda tags: [p.payload["path"] for p in hits])
     monkeypatch.setattr(document_index, "search_lexical_notes", Mock(return_value=[]))
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(services.qdrant, "query_points", Mock(return_value=SimpleNamespace(points=hits)))
     tags = ["ops"] if mode == "tagged" else None
-    result = generator.search_relevant_notes("retry interval", limit=limit, filter_tags=tags)
+    result = note_search.search_relevant_notes("retry interval", limit=limit, filter_tags=tags)
     assert [p.id for p in result] == expected
     assert leader.call_count == lookups
     assert services.embed.call_count == (0 if mode == "lexical" else 1)

@@ -52,3 +52,42 @@ def test_optional_passage_never_displaces_a_later_source(services):
     first.payload["supplement"] = " optional" * 80
     assert "optional" in _prepare_context([first], 1, False)[0]
     assert _prepare_context(iter([first, later]), 2, False) == baseline
+
+
+def test_trace_discards_failed_budget_attempts(services, monkeypatch):
+    from rag import generator
+
+    first, last = legacy_note("first.md", ""), legacy_note("last.md", "Last fact.")
+    first.payload["retrieved_chunks"] = [{"text": "Main fact.", "id": 12}]
+    baseline = generator._prepare_context([first, last], 2, False)
+    first.payload.update(supplement="Optional fact.", structured_evidence="| stage | 4 |")
+    trace = []
+    generator._prepare_context([first, last], 2, False, trace=trace)
+    assert trace[0].text == "Main fact.\n\nOptional fact.\n\n| stage | 4 |"
+    assert not trace[0].truncated
+    monkeypatch.setattr(generator, "CONTEXT_BUDGET", baseline[2])
+    assert generator._prepare_context([first, last], 2, False, trace=trace) == baseline
+    assert [(s.source_id, s.text, s.truncated) for s in trace] == [
+        (1, "Main fact.", True), (2, "Last fact.", False),
+    ]
+
+
+@pytest.mark.parametrize("budget", ["passage", "total"])
+def test_trace_clips_ids_and_body_without_fabricating_omission_text(services, monkeypatch, budget):
+    from rag import context, generator
+
+    if budget == "total":
+        monkeypatch.setattr(generator, "CONTEXT_BUDGET", 160)
+    else:
+        monkeypatch.setattr(context, "MAX_EVIDENCE_TOKENS", 160)
+    hit = legacy_note("a.md", "")
+    hit.payload["retrieved_chunks"] = [
+        {"text": "note" + " note" * 400 + " end", "id": "A"}, {"text": "Omitted.", "id": "B"},
+    ]
+    trace = []
+    rendered, _, _ = generator._prepare_context([hit], 1, False, trace=trace)
+    note, = trace
+    suffix = "...(생략)" if budget == "total" else ""
+    assert rendered == f"[노트 1: a.md]\n태그: 없음\n{note.text}{suffix}\n\n"
+    assert note.truncated and "end" not in note.text
+    assert [(s.chunk_id, s.start, s.end) for s in note.spans] == [("A", 0, len(note.text))]

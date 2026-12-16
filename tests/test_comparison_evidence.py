@@ -93,9 +93,10 @@ def test_even_a_table_row_needs_source_metadata(missing):
     assert tagged_complement(QUERY, selected, [candidate]) is None
 
 
-def test_table_row_tied_with_cutoff_cannot_replace_it():
+@pytest.mark.parametrize("ratio", [-.01, 0, 1], ids=["negative", "zero", "tied-with-cutoff"])
+def test_table_row_needs_a_positive_score_below_the_cutoff(ratio):
     selected = shortlist()
-    candidate = note(6, ROW, selected[-1].score)
+    candidate = note(6, ROW, selected[-1].score * ratio)
     assert tagged_complement(QUERY, selected, [candidate]) is None
 
 
@@ -122,8 +123,34 @@ def test_default_index_points_back_to_the_actual_sources_and_alias():
     assert "staging (listed as raster delay): 4 ms [노트 1][노트 3]" in index
 
 
+@pytest.mark.parametrize("value", [
+    "-5 ms", "+5 ms", "−5 ms", "1,200 ms", "1 200 ms", "10-15 ms", "10 to 15 ms",
+    "≤5 ms", "at most 5 ms", "5 ms or more", "5 ms/s", "5 ms ± 2", "5 ms 미만", "5 ms以上",
+])
+def test_default_index_never_turns_part_of_an_expression_into_a_value(value):
+    anchor = f"Production RenderLag default is {value}."
+    assert default_evidence_index(DEFAULTS, [anchor, TABLE]) == ""
+
+
+@pytest.mark.parametrize("anchor,expected", [
+    ("Production RenderLag defaults to 0.75 ms.", "0.75 ms"),
+    ("Production default for RenderLag: 5ms", "5ms"),
+    ("운영 RenderLag 기본값은 5밀리초입니다.", "5밀리초"),
+    ("本番 RenderLag の初期値は5ミリ秒です。", "5ミリ秒"),
+])
+def test_default_index_preserves_direct_assignments(anchor, expected):
+    index = default_evidence_index(DEFAULTS, [anchor, TABLE])
+    assert f"production: {expected} [노트 1]" in index
+
+
 @pytest.mark.parametrize("query,bodies", [
     (QUERY, [ANCHOR, TABLE]),
+    (DEFAULTS, ["Production RenderLag no longer defaults to 5 ms.", TABLE]),
+    (DEFAULTS, ["Production RenderLag changed from its default to 5 ms.", TABLE]),
+    (DEFAULTS, ["Instead of the default, production RenderLag is 5 ms.", TABLE]),
+    (DEFAULTS, ["운영 RenderLag 이전 기본값은 5 ms이다.", TABLE]),
+    (DEFAULTS, ["本番 RenderLag の旧初期値は5ミリ秒です。", TABLE]),
+    (DEFAULTS, [ANCHOR, "Former defaults:\n" + ROW]),
     (DEFAULTS.removeprefix("#Ops "), [ANCHOR, TABLE]),
     (DEFAULTS + " in 4.2", [ANCHOR, TABLE]),
     (DEFAULTS, [ANCHOR, "Release 2.4\n" + TABLE]),
@@ -143,11 +170,14 @@ def test_no_default_index_if_unsupported_or_ambiguous(query, bodies):
     assert default_evidence_index(query, bodies) == ""
 
 
-@pytest.mark.parametrize("scenario", ["pair", "budget", "follow-up", "one source"])
+@pytest.mark.parametrize("scenario", ["pair", "budget", "follow-up", "one source", "clipped", "signed"])
 def test_lookup_never_displaces_original_evidence(services, monkeypatch, scenario):
     from rag import generator
 
-    hits = [note(1, ANCHOR), note(2, TABLE)]
+    anchor = ANCHOR.replace("14", "-14") if scenario == "signed" else ANCHOR
+    hits = [note(1, anchor), note(2, TABLE)]
+    if scenario == "clipped":
+        hits[0].payload["parent_text"] = " Other details." * 2500
     for hit in hits:
         hit.payload.update(filename=f"entry{hit.id}.md", tags=["Ops"])
     if scenario == "one source":
@@ -158,8 +188,11 @@ def test_lookup_never_displaces_original_evidence(services, monkeypatch, scenari
     if scenario == "budget":
         monkeypatch.setattr(generator, "CONTEXT_BUDGET", used)
     history = [{"role": "user", "content": QUERY}] if scenario == "follow-up" else None
-    messages, actual = generator._answer_input(DEFAULTS, history, 5, False, "auto", generator.CHAT_MODEL)
+    trace = []
+    messages, actual = generator._answer_input(DEFAULTS, history, 5, False, "auto", generator.CHAT_MODEL, trace=trace)
     assert sources == actual
+    assert trace[0].truncated == (scenario == "clipped")
+    assert anchor in trace[0].text
     assert original in messages[-1]["content"]
     assert ("Default lookup" in messages[-1]["content"]) == (scenario == "pair")
     assert ("default lookup" in messages[0]["content"]) == (scenario == "pair")

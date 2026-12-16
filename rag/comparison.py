@@ -30,6 +30,13 @@ _MIN_RELATIVE_SCORE = .90
 
 
 _DEFAULT = re.compile(r"\bdefaults?\b|기본값|기본 설정|初期値|既定値|デフォルト", re.I)
+# Do not promote an old or overridden value into a current default. This
+# applies to the optional lookup only, never to ranking or the source text.
+_DEFAULT_CAVEAT = re.compile(
+    r"\b(?:no longer|not|never|previous(?:ly)?|former(?:ly)?|old|instead of|rather than|"
+    r"from (?:its |the |a )?defaults?|overrid(?:e|den))\b|"
+    r"이전|기존|과거|더 이상|대신|아닌|(?:旧|以前の|従来の|変更前の)|ではなく|の代わりに", re.I,
+)
 _ENVIRONMENT = {"prod": "production", "stage": "staging", "test": "test", "dev": "development"}
 _NON_VALUE = re.compile(
     r"\b(?:excluded?|deprecated|superseded|obsolete|measured|observed|placeholder)\b|"
@@ -126,6 +133,17 @@ def _table_match(body, missing, fields):
     return matches == [True]
 
 
+def _direct_default(anchor):
+    # A unit match suffices for ranking, but copying a numeric suffix into a
+    # lookup would turn "-5", "1,200" or "at most 5" into different claims.
+    before, _, after = anchor.line.partition(anchor.value)
+    return re.search(
+        rf"(?:{_DEFAULT.pattern}|(?<![a-z0-9]){re.escape(anchor.key)})"
+        r"(?:\s+(?:value|setting))?(?:\s+(?:is|to)|[은는はが])?\s*[:=：]?\s*$",
+        before, re.I,
+    ) and re.fullmatch(r"\s*(?:이다|입니다|다|です|だ)?\s*[.。]?", after)
+
+
 def default_evidence_index(query, bodies):
     """Link a scoped default to one corresponding table row in the supplied excerpts."""
     text = re.sub(r"#\w+|\w+\s*태그", " ", query)
@@ -139,7 +157,7 @@ def default_evidence_index(query, bodies):
         entry for side in scopes for entry in _anchor_fields(excerpts, terms, side)
         if _DEFAULT.search(entry.line)
     ]
-    if len(anchors) != 1:
+    if len(anchors) != 1 or _DEFAULT_CAVEAT.search(anchors[0].line) or not _direct_default(anchors[0]):
         return ""
     anchor = anchors[0]
     other = next(iter(scopes - {anchor.side}))
@@ -159,7 +177,7 @@ def default_evidence_index(query, bodies):
     # Only label a row as a default when the table itself is introduced as such.
     intro, _, _ = table.partition("|")
     if (number == anchor.number or not amount or _unit(amount[1]) != anchor.unit
-            or not _DEFAULT.search(intro) or _NON_VALUE.search(intro)):
+            or not _DEFAULT.search(intro) or _NON_VALUE.search(intro) or _DEFAULT_CAVEAT.search(intro)):
         return ""
     # Do not promote inferred defaults from mixed releases or ambiguous aliases.
     if any(_VERSION.search(body) for body in bodies):

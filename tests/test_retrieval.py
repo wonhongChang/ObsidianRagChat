@@ -169,17 +169,17 @@ def test_context_preserves_evidence_before_bounded_parent():
 
 
 def test_filename_candidate_cannot_displace_more_relevant_document(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
     relevant = point(1, "auth.md", .8, "Passwords use a one-way hash.")
     unrelated = point(2, "ExampleService_plan.md", .2, "A future plan.")
     search = Mock(side_effect=[SimpleNamespace(points=[relevant]), SimpleNamespace(points=[unrelated])])
     monkeypatch.setattr(services.store, "client", SimpleNamespace(query_points=search))
-    monkeypatch.setattr(generator, "embed_texts", lambda texts: [[1, 0, 0]])
+    monkeypatch.setattr(note_search, "embed_texts", lambda texts: [[1, 0, 0]])
     monkeypatch.setattr(document_index, "es", SimpleNamespace(search=Mock(return_value={
         "hits": {"hits": [{"_source": {"path": "ExampleService_plan.md", "filename": "ExampleService_plan.md"}}]}
     })))
-    results = generator.search_relevant_notes("ExampleService password storage", limit=1)
+    results = note_search.search_relevant_notes("ExampleService password storage", limit=1)
     assert results[0].payload["path"] == "auth.md"
     assert results[0].score == .8
     assert unrelated.score == .2
@@ -187,12 +187,12 @@ def test_filename_candidate_cannot_displace_more_relevant_document(services, mon
 
 @pytest.mark.parametrize("late_page_error", [False, True])
 def test_late_filename_candidate_or_dense_only_on_incomplete_scan(services, monkeypatch, late_page_error):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     dense = point(1, "a.md", .9, "first")
     target = point(2, "zzz/Beacon.md", .7, "second")
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(services.qdrant, "query_points", Mock(return_value=SimpleNamespace(points=[dense, target])))
 
     def hit(path):
@@ -207,7 +207,7 @@ def test_late_filename_candidate_or_dense_only_on_incomplete_scan(services, monk
         RuntimeError("interrupted") if late_page_error else {"hits": {"hits": [hit(target.payload["path"])]}},
     ])
     monkeypatch.setattr(document_index.es, "search", search)
-    hits = generator.search_relevant_notes("Beacon", limit=2)
+    hits = note_search.search_relevant_notes("Beacon", limit=2)
     assert search.call_count == 2
     assert search.call_args.kwargs["search_after"] == page[-1]["sort"]
     assert [p.id for p in hits] == ([1, 2] if late_page_error else [2, 1])
@@ -216,7 +216,7 @@ def test_late_filename_candidate_or_dense_only_on_incomplete_scan(services, monk
 
 def test_one_long_title_match_cannot_consume_all_extra_slots(services, monkeypatch):
     from qdrant_client.models import PointStruct
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     services.store.ensure_collection_exists(3)
@@ -226,11 +226,11 @@ def test_one_long_title_match_cannot_consume_all_extra_slots(services, monkeypat
             "path": path, "filename": path, "chunk_text": f"fact {i}",
         }) for i, path in enumerate(paths)
     ])
-    monkeypatch.setattr(generator, "embed_texts", services.embed)
+    monkeypatch.setattr(note_search, "embed_texts", services.embed)
     monkeypatch.setattr(document_index.es, "search", Mock(return_value={"hits": {"hits": [
         {"_source": {"path": p, "filename": p}} for p in ("Beacon-plan.md", "Beacon-policy.md")
     ]}}))
-    hits = generator.search_relevant_notes("Beacon", limit=3)
+    hits = note_search.search_relevant_notes("Beacon", limit=3)
     assert {p.payload["path"] for p in hits} == set(paths)
     assert all(len(p.payload["retrieved_chunks"]) <= 5 for p in hits)
 

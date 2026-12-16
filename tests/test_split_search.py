@@ -18,7 +18,7 @@ def path(i):
 
 @pytest.fixture
 def search(services, monkeypatch):
-    from rag import generator
+    from search import notes as note_search
     from search import document_index
 
     services.store.ensure_collection_exists(3)
@@ -34,12 +34,12 @@ def search(services, monkeypatch):
     batch = Mock(wraps=services.qdrant.query_batch_points)
     title = Mock(return_value=[])
     body = Mock(return_value=None)
-    monkeypatch.setattr(generator, "embed_texts", embed)
+    monkeypatch.setattr(note_search, "embed_texts", embed)
     monkeypatch.setattr(services.qdrant, "query_batch_points", batch)
     monkeypatch.setattr(document_index, "tagged_paths", lambda tags: (path(i) for i in range(1, 7)))
     monkeypatch.setattr(document_index, "filename_candidates", title)
     monkeypatch.setattr(document_index, "body_leader", body)
-    return SimpleNamespace(run=generator.search_relevant_notes, embed=embed, batch=batch, title=title, body=body)
+    return SimpleNamespace(run=note_search.search_relevant_notes, embed=embed, batch=batch, title=title, body=body)
 
 
 def test_split_confirms_one_subject_and_recovers_the_other_in_one_batch(search):
@@ -102,7 +102,7 @@ def test_both_subjects_must_have_compatible_distinct_winners(case):
     if case == "no_anchor":
         a = note(7)
     if case == "last":
-        a = note(5)
+        b = note(5)
     results = [SimpleNamespace(points=[a]), SimpleNamespace(points=[b, note(2)] if case == "tie" else [b])]
     assert split_winner(results, docs[:5], scoped) is None
 
@@ -110,8 +110,8 @@ def test_both_subjects_must_have_compatible_distinct_winners(case):
 @pytest.mark.parametrize("query", [
     "구독 내역과 결제 내역을 각각 비교해 줘",
     "Other에서 구독 내역과 결제 내역을 각각 비교해 줘",
-    "Atlas에서 결제 내역과 결제 내역을 각각 알려줘",
-    "Atlas에서 구독 내역과 결제 내역과 정산 내역을 각각 알려줘",
+    "Atlas에서 결제 내역과 결제 내역을 각각 비교해 줘",
+    "Atlas에서 구독 내역과 결제 내역과 정산 내역을 각각 비교해 줘",
     "Atlas에서 분석 결과 보고서를 각각 비교해 줘",
     "Atlas에서 구독 내역과 결제 내역을 각각 읽어 줘",
     "Atlas에서 구독 내역과 결제 내역 각각 비교해 줘",

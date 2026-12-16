@@ -1,5 +1,4 @@
 """Language selection must be consistent with and without retrieved notes."""
-import json
 from unittest.mock import Mock
 
 import pytest
@@ -54,15 +53,13 @@ def test_empty_answer_uses_latest_question_not_rewrite(services, monkeypatch, st
     if followup:
         args["history"] = [{"role": "user", "content": "Tell me about archiving."}]
     if streaming:
-        run = generator.generate_followup_stream if followup else generator.generate_answer_stream
-        events = [json.loads(event.removeprefix("data: ")) for event in run(**args)]
+        events = list(generator.generate_answer_stream(**args))
         assert [e["type"] for e in events] == ["token", "sources", "done"]
         result = events[-1]
         assert events[0]["content"] == result["answer"]
         assert events[1]["sources"] == []
     else:
-        run = generator.generate_followup_answer if followup else generator.generate_answer_with_rag
-        result = run(**args)
+        result = generator.generate_answer_with_rag(**args)
         assert result["sources"] == []
     assert result["answer"] == "関連するノートが見つかりませんでした。"
     assert result["response_language"] == "auto"

@@ -1,29 +1,23 @@
 """Local rules for independent questions, follow-ups and repeated queries."""
 
 import pytest
+from pydantic import BaseModel
 
-from search.question_detector import (
-    clear_recent_queries,
-    get_recent_queries,
-    is_independent_question,
-    save_query,
-)
+from search.question_detector import is_independent_question
 
 
 HISTORY = [{"role": "assistant", "content": "이전 답변"}]
 
 
-@pytest.fixture(autouse=True)
-def reset_recent_queries():
-    clear_recent_queries()
-    yield
-    clear_recent_queries()
+class Message(BaseModel):
+    role: str
+    content: str
 
 
 @pytest.mark.parametrize("previous,query,independent", [
     pytest.param("Redis 캐싱", "Redis 캐싱", True, id="exact"),
-    pytest.param("Redis 캐싱 A", "Redis 캐싱 B", True, id="90-percent"),
-    pytest.param("Redis 캐싱A", "Redis 캐싱B", False, id="below-90-percent"),
+    pytest.param("Redis 캐싱 A", "Redis 캐싱 B", False, id="distinct-label"),
+    pytest.param("Redis 4.20", "Redis 4.2", False, id="partial-value"),
     pytest.param("Redis 캐싱 설명해줘", "Redis 캐싱", True, id="shortened"),
     pytest.param("Redis 캐싱", "Redis 캐싱 설명해줘", True, id="expanded"),
     pytest.param("Redis 캐싱 설명해줘", "FastAPI 설명해줘", False, id="unrelated"),
@@ -31,10 +25,17 @@ def reset_recent_queries():
     pytest.param("PYTHON 설명해줘", "python 설명해줘", True, id="case-insensitive"),
 ])
 def test_rephrase_detection(previous, query, independent):
-    # A standalone rule must not mask a broken rephrase check.
-    assert is_independent_question(query, HISTORY) is False
-    save_query(previous)
-    assert is_independent_question(query, HISTORY) is independent
+    history = [{"role": "user", "content": previous}, *HISTORY]
+    assert is_independent_question(query, history) is independent
+
+
+def test_opening_topic_is_local_to_the_current_request():
+    query = "Redis 캐싱"
+    related = [Message(role="user", content=query), *HISTORY]
+    other = [Message(role="user", content="Qdrant"), *HISTORY]
+    assert not is_independent_question(query, other)
+    assert is_independent_question(query, related)
+    assert not is_independent_question(query, other)
 
 
 @pytest.mark.parametrize("history", [[], None])
@@ -58,6 +59,7 @@ def test_tag_or_filename_is_independent(query):
     "이것을 설명해줘", "그거 다시 말해줘", "그 문서의 특징은?",
     "それについて説明してください", "これを要約して", "あれをもう一度", "それの特徴は？",
     "that document please", "this one again", "it is what", "that definition",
+    "Why is that?", "how does it work", "그 config.py 파일의 특징은?",
 ])
 def test_pronouns_take_precedence_over_topic_rules(query):
     assert is_independent_question(query, HISTORY) is False
@@ -79,7 +81,7 @@ def test_long_question_threshold():
 
 @pytest.mark.parametrize("query", [
     "왜 Redis를 캐시로 쓰나요", "어떻게 동기화하나요", "뭐 달라진 거야",
-    "what is FastAPI", "how does it work",
+    "what is FastAPI", "how does FastAPI work",
 ])
 def test_interrogative_word_is_independent(query):
     assert is_independent_question(query, HISTORY) is True
@@ -93,37 +95,39 @@ def test_definition_keyword_is_independent(query):
     assert is_independent_question(query, HISTORY) is True
 
 
-@pytest.mark.parametrize("query", ["더 자세히 설명해줘", "예시를 들어줘", "새로운 주제 질문"])
-def test_ambiguous_defaults_to_followup(query):
-    assert is_independent_question(query, HISTORY) is False
+def test_ambiguous_defaults_to_followup():
+    assert not is_independent_question("새로운 주제 질문", HISTORY)
 
 
-@pytest.mark.parametrize("count", [3, 15])
-def test_recent_queries_keep_last_ten_in_order(count):
-    queries = [f"질문{i}" for i in range(count)]
-    for query in queries:
-        save_query(query)
-    assert get_recent_queries() == queries[-10:]
-    clear_recent_queries()
-    assert get_recent_queries() == []
+@pytest.mark.parametrize("query", [
+    "그 설정값은?", "더 자세히 설명해줘", "예시를 들어줘", "설정값은?",
+    "それの設定は？", "その違いは？", "もう一度", "Why is that?", "how does it work",
+])
+def test_repeating_a_followup_never_discards_the_topic(query):
+    history = [Message(role="user", content="Redis"), *HISTORY]
+    assert not is_independent_question(query, history)
+    history.extend([Message(role="user", content=query), *HISTORY])
+    assert not is_independent_question(query, history)
+
+
+def test_truncated_history_does_not_treat_an_assistant_as_a_topic():
+    query = "Redis 캐싱"
+    history = [{"role": "assistant", "content": query}, {"role": "user", "content": query}]
+    assert not is_independent_question(query, history)
 
 
 def test_repeated_questions_across_languages():
     korean = "문서 설명해줘"
     japanese = "タグ文書を説明して"
-    assert is_independent_question(korean, []) is True
-    save_query(korean)
-    assert is_independent_question(korean, HISTORY) is True
-    assert is_independent_question("#RagChat " + japanese, HISTORY) is True
-    save_query("#RagChat " + japanese)
-    assert is_independent_question(japanese, HISTORY) is True
-    assert is_independent_question(korean, HISTORY) is True
+    assert is_independent_question(korean, [{"role": "user", "content": korean}])
+    history = [{"role": "user", "content": "#RagChat " + japanese}]
+    assert is_independent_question(japanese, history)
+    assert not is_independent_question(korean, history)
 
 
 def test_followup_then_new_topic():
     query = "#RagChat 문서 요약해줘"
     assert is_independent_question(query, []) is True
-    save_query(query)
     history = [
         {"role": "user", "content": query},
         {"role": "assistant", "content": "#RagChat 문서는..."},

@@ -1,13 +1,14 @@
 import redis
 import json
 import os
-import re
+from uuid import uuid4
 from dotenv import load_dotenv
 import hashlib
 import logging
 
 logger = logging.getLogger(__name__)
-CACHE_VERSION = "v11"
+CACHE_VERSION = "v13"
+GENERATION_KEY = "rag:generation"
 
 load_dotenv()
 
@@ -26,7 +27,23 @@ redis_client = redis.Redis(
 )
 
 def normalize_query(query: str) -> str:
-    return re.sub(r'\s+', ' ', query.strip().lower())
+    # Case and whitespace inside identifiers and code can carry meaning.
+    return query.strip()
+
+
+def cache_generation() -> str | None:
+    """Concurrent readers agree on one namespace until the next invalidation."""
+    try:
+        current = redis_client.get(GENERATION_KEY)
+        if current:
+            return current
+        candidate = uuid4().hex
+        if redis_client.set(GENERATION_KEY, candidate, nx=True):
+            return candidate
+        return redis_client.get(GENERATION_KEY) or None
+    except redis.RedisError:
+        logger.warning("Answer cache generation unavailable; bypassing cache")
+        return None
 
 def get_cache_key(prefix, query):
     query_hash = hashlib.md5(query.encode('utf-8')).hexdigest()
@@ -56,8 +73,12 @@ def set_cached_rag(query, result, ttl=CACHE_TTL):
 
 def clear_all_cache():
     """모든 캐시 삭제"""
+    # Retire old answers before scanning; a concurrent request may start a new generation.
+    redis_client.delete(GENERATION_KEY)
     batch = []
     for key in redis_client.scan_iter(match="rag:*", count=500):
+        if key == GENERATION_KEY:
+            continue
         batch.append(key)
         if len(batch) == 500:
             redis_client.delete(*batch)

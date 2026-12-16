@@ -57,7 +57,8 @@ export const useChatStore = create<ChatStore>((set, get) => ({
     });
 
     let accumulated = '';
-    let completed = false;
+    let sources: Source[] | undefined;
+    let completion: Partial<Message> | undefined;
 
     try {
       for await (const event of streamSSE('/api/search/stream', {
@@ -67,34 +68,46 @@ export const useChatStore = create<ChatStore>((set, get) => ({
         ignore_token_limit: settings.ignoreTokenLimit,
         response_language: settings.responseLanguage,
       })) {
-        if (event.type === 'error') throw new Error(String(event.message ?? 'Incomplete answer'));
-        if (event.type === 'done') completed = true;
-        set((s) => ({
-          messages: s.messages.map((m) => {
-            if (m.id !== assistantId) return m;
-            if (event.type === 'token') {
-              accumulated += event.content as string;
-              return { ...m, content: accumulated };
-            }
-            if (event.type === 'sources') {
-              return { ...m, sources: event.sources as Source[] };
-            }
-            if (event.type === 'done') {
-              return {
-                ...m,
-                streaming: false,
-                usage: event.usage as TokenUsage,
-                elapsedTime: event.elapsed_time as number,
-                cached: event.cached as boolean,
-                model: CHAT_MODEL,
-                responseLanguage: settings.responseLanguage,
-              };
-            }
-            return m;
-          }),
-        }));
+        if (completion) throw new Error('Unexpected data after done');
+        if (event.type === 'token' && !sources && typeof event.content === 'string') {
+          accumulated += event.content;
+          set((s) => ({
+            messages: s.messages.map((m) => m.id === assistantId ? { ...m, content: accumulated } : m),
+          }));
+        } else if (event.type === 'sources' && !sources && Array.isArray(event.sources)) {
+          if (event.sources.some(source =>
+            typeof source?.filename !== 'string'
+            || (source.section != null && typeof source.section !== 'string')
+            || (source.text != null && typeof source.text !== 'string')
+            || (source.tags != null && (!Array.isArray(source.tags)
+              || source.tags.some((tag: unknown) => typeof tag !== 'string')))
+          )) {
+            throw new Error('Invalid source');
+          }
+          sources = event.sources;
+        } else if (event.type === 'done' && sources && accumulated.trim()) {
+          // Only cache hits omit the final answer. Never overwrite already displayed deltas.
+          if (event.answer !== accumulated && !(event.cached === true && event.answer === undefined)) {
+            throw new Error('Answer mismatch');
+          }
+          const usage = event.usage as TokenUsage | null;
+          completion = {
+            streaming: false,
+            sources,
+            usage: usage && [usage.total_tokens, usage.prompt_tokens, usage.completion_tokens].every(Number.isFinite)
+              ? usage : undefined,
+            elapsedTime: event.elapsed_time as number,
+            cached: event.cached === true,
+          };
+        } else {
+          throw new Error('Invalid answer stream');
+        }
       }
-      if (!completed) throw new Error('Incomplete answer');
+      // Do not enable copying until the stream ends cleanly after exactly one done.
+      if (!completion) throw new Error('Incomplete answer');
+      set((s) => ({
+        messages: s.messages.map((m) => m.id === assistantId ? { ...m, ...completion } : m),
+      }));
     } catch {
       set((s) => ({
         messages: s.messages.map((m) =>
